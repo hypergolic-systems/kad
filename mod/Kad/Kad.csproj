@@ -1,0 +1,75 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    KAD — Kerbal Assembly Designer.
+
+    Targets .NET Framework 4.8 to match KSP 1.12.5's bundled Mono.
+    References stripped KSP/Unity stubs vendored under stubs/.
+
+    The DragonglassPath property is sourced from the DRAGONGLASS_PATH
+    environment variable; it points at a Dragonglass checkout that this
+    mod depends on at runtime (UI is rendered through Dragonglass's
+    CEF overlay). A `Verify` target below fails fast if it's unset or
+    missing, so build errors surface as a clear "set DRAGONGLASS_PATH"
+    rather than a cascade of unresolved-reference errors later on.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Library</OutputType>
+    <RootNamespace>Kad</RootNamespace>
+    <AssemblyName>Kad</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <!-- KSP's AssemblyLoader parses AssemblyInformationalVersion with System.Version,
+         which chokes on the "+<git-sha>" suffix the SDK appends by default. -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <OutputPath>build/</OutputPath>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+
+    <NoStdLib>true</NoStdLib>
+    <NoConfig>true</NoConfig>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <DebugType>portable</DebugType>
+
+    <KspStubs>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'stubs'))</KspStubs>
+    <DragonglassPath Condition="'$(DragonglassPath)' == ''">$(DRAGONGLASS_PATH)</DragonglassPath>
+  </PropertyGroup>
+
+  <Target Name="VerifyDragonglassPath" BeforeTargets="CoreCompile">
+    <Error Condition="'$(DragonglassPath)' == ''"
+           Text="DRAGONGLASS_PATH is not set. Point it at a Dragonglass checkout (e.g. DRAGONGLASS_PATH=~/dev/dragonglass)." />
+    <Error Condition="'$(DragonglassPath)' != '' and !Exists('$(DragonglassPath)')"
+           Text="DRAGONGLASS_PATH=$(DragonglassPath) does not exist." />
+  </Target>
+
+  <ItemGroup>
+    <Reference Include="mscorlib">
+      <HintPath>$(KspStubs)/mscorlib.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="System">
+      <HintPath>$(KspStubs)/System.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="System.Core">
+      <HintPath>$(KspStubs)/System.Core.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(KspStubs)/Assembly-CSharp.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Assembly-CSharp-firstpass">
+      <HintPath>$(KspStubs)/Assembly-CSharp-firstpass.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(KspStubs)/UnityEngine.CoreModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+  </ItemGroup>
+
+</Project>

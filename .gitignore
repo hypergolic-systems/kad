@@ -1,0 +1,5 @@
+mod/Kad/build/
+mod/Kad/obj/
+release/
+TODO.md
+.DS_Store
