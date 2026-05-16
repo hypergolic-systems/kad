@@ -10,7 +10,7 @@ IMGUI panel.
 
 Targets KSP 1.12.5. .NET Framework 4.8 / Mono. Early in development.
 
-[dg]: https://github.com/alxhub/dragonglass
+[dg]: https://github.com/hypergolic-systems/dragonglass
 
 ## Build
 
