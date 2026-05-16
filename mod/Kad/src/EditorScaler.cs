@@ -1,0 +1,96 @@
+// EditorScaler — scales up the editor's camera limits and
+// construction bounds in step with InteriorScaler's mesh scaling.
+//
+// EditorBounds holds the volume the editor camera and the
+// part-placement system are allowed to live inside; VABCamera /
+// SPHCamera hold per-camera distance/height ranges. Stock values
+// are sized for the stock VAB/SPH. With the interior at
+// InteriorScaler.Scale× stock, the camera otherwise can't pull
+// back far enough to see the building and parts can't be moved
+// to the new corners of the interior — so we multiply each
+// distance / extent / center by the same factor.
+
+using System.Reflection;
+using UnityEngine;
+
+namespace Kad
+{
+    [KSPAddon(KSPAddon.Startup.EditorAny, false)]
+    public class EditorScaler : MonoBehaviour
+    {
+        private void Start()
+        {
+            float s = InteriorScaler.Scale;
+
+            EditorBounds eb = EditorBounds.Instance;
+            if (eb != null)
+            {
+                eb.cameraStartDistance *= s;
+                eb.cameraMaxDistance *= s;
+                eb.cameraMinDistance *= s;
+                eb.cameraOffsetBounds = Scale(eb.cameraOffsetBounds, s);
+                eb.constructionBounds = Scale(eb.constructionBounds, s);
+            }
+
+            foreach (VABCamera c in FindObjectsOfType<VABCamera>()) ScaleVab(c, s);
+            foreach (SPHCamera c in FindObjectsOfType<SPHCamera>()) ScaleSph(c, s);
+        }
+
+        private static Bounds Scale(Bounds b, float s)
+        {
+            return new Bounds(b.center * s, b.size * s);
+        }
+
+        // VABCamera and SPHCamera both initialize `distance =
+        // startDistance` in their own IEnumerator Start(), which
+        // has already run by the time our Start() executes
+        // (camera Start yields a frame after assignment). So we
+        // also reach into the private `distance` field to keep
+        // the live zoom level in sync with the new startDistance
+        // — otherwise the player starts at stock zoom on a 5×
+        // building and has to scroll out a long way.
+        private static readonly FieldInfo VabDistance =
+            typeof(VABCamera).GetField("distance", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo SphDistance =
+            typeof(SPHCamera).GetField("distance", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static void ScaleVab(VABCamera c, float s)
+        {
+            c.minHeight *= s;
+            c.maxHeight *= s;
+            c.minDistance *= s;
+            c.maxDistance *= s;
+            c.startDistance *= s;
+            c.initialHeight *= s;
+            c.scrollHeight *= s;
+            c.camInitialMinDistance *= s;
+            if (VabDistance != null)
+            {
+                float d = (float)VabDistance.GetValue(c);
+                VabDistance.SetValue(c, d * s);
+            }
+        }
+
+        private static void ScaleSph(SPHCamera c, float s)
+        {
+            c.minHeight *= s;
+            c.maxHeight *= s;
+            c.minDistance *= s;
+            c.maxDistance *= s;
+            c.startDistance *= s;
+            c.initialHeight *= s;
+            c.scrollHeight *= s;
+            c.camInitialMinDistance *= s;
+            // SPH pan range is clamped against these directly
+            // (VABCamera uses EditorBounds.cameraOffsetBounds
+            // instead, which we've already scaled above).
+            c.maxDisplaceX *= s;
+            c.maxDisplaceZ *= s;
+            if (SphDistance != null)
+            {
+                float d = (float)SphDistance.GetValue(c);
+                SphDistance.SetValue(c, d * s);
+            }
+        }
+    }
+}

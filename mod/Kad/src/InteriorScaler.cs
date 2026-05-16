@@ -1,36 +1,35 @@
-// InteriorScaler — replaces the VAB's static-batched wall mesh at
-// scene load with a 5×-scaled copy read back from the GPU.
+// InteriorScaler — enlarges the VAB interior to `Scale` × stock
+// at editor scene load.
 //
-// KSP ships the VAB walls as a non-readable combined mesh (Unity
-// static batching baked the vertices into world space; the CPU
-// copy was discarded). Setting `transform.localScale` on the
-// renderer is silently ignored — the rendering matrix is identity
-// for batched draws. Same with Instantiate (clones a non-readable
-// mesh and gets an empty mesh back).
+// Two kinds of geometry under `VAB_Interior_Geometry`:
 //
-// We work around all of it by reading the GPU buffers directly:
-//   1. `Mesh.GetNativeVertexBufferPtr(0)` / `GetNativeIndexBufferPtr`
-//      give us the OpenGL VBO names (Unity's macOS build runs the
-//      OpenGL backend, so these are GLuint integers).
-//   2. KadNative's `kad_submit_vbo_readback` parks a request; a
-//      `GL.IssuePluginEvent` schedules `kad_get_render_event_func`
-//      to fire on the render thread, where `glGetBufferSubData`
-//      copies the bytes to a pinned C# byte[].
-//   3. We rewrite positions through `worldToLocalMatrix` (the
-//      batched verts are in WORLD space; once we replace the
-//      mesh, the renderer reverts to using the transform's matrix
-//      and would apply it on top of already-world verts — invert
-//      the transform so the renderer's matrix takes them back to
-//      world), multiply by `Scale`, then re-encode.
-//   4. Build a fresh, readable Mesh with identical vertex layout
-//      and submesh descriptors, assign to MeshFilter.sharedMesh.
+//   1. Non-static children (windows, props, elevators, lights,
+//      ground, the prop truck, ...) — ordinary MeshRenderers that
+//      respect their transform. We scale these by setting
+//      `localScale = Scale` on the shared root `VAB_Interior_Geometry`,
+//      which propagates through transform inheritance.
+//
+//   2. Static-batched children — the wall geometry (walls_v17,
+//      walls_patch_v16/.../Mesh1). Unity baked their vertices
+//      into world space at scene load and dropped the CPU copy
+//      (`Mesh.isReadable == false`). The batched draw uses a
+//      pre-baked Combined Mesh and ignores the renderer's
+//      transform, so neither `localScale` nor `Mesh.vertices`
+//      affects them. For each, we read the GPU vertex + index
+//      buffers back via KadNative (`kad_submit_vbo_readback` ->
+//      `glGetBufferSubData` on the render thread via
+//      `GL.IssuePluginEvent`), rewrite positions through
+//      `worldToLocalMatrix * Scale`, and swap in a fresh readable
+//      Mesh. With the parent transform already at `Scale`× lossy,
+//      the renderer's localToWorld then takes the rewritten
+//      local-space verts back to `Scale` × original world.
 //
 // Lighting / normals: still TODO. Float16 normals + tangents in
 // the original buffer are also in world space; we pass them
 // through verbatim, so the renderer applies the transform matrix
-// to them and shading is slightly off. The visible effect at 5×
-// is mild — we'll handle normal/tangent re-orientation as a
-// follow-up.
+// to them and shading is slightly off. The visible effect at
+// these scales is mild — we'll handle normal/tangent
+// re-orientation as a follow-up.
 
 using System;
 using System.Collections;
@@ -46,16 +45,34 @@ namespace Kad
     {
         private const string LogPrefix = "[KAD] ";
 
-        // How much to scale the VAB interior walls. 5× gives a
+        // How much to scale the VAB interior. 5× gives a
         // cavernous-feeling space that still keeps the stock
         // proportions visible.
-        private const float Scale = 5.0f;
+        public const float Scale = 5.0f;
 
-        // Name of the static-batched wall mesh's GameObject. KSP
-        // 1.12.5 level-3 VAB uses `model_vab_interior_walls_v17`.
-        // Lower-level VAB interiors / SPH equivalents have their
-        // own names — we'll target each separately as we extend.
-        private const string TargetGoName = "model_vab_interior_walls_v17";
+        // Root of the VAB interior. All interior geometry — walls,
+        // windows, props, elevators, ground, etc. — is parented
+        // under this transform. Scaling it scales the non-static
+        // children for free; the static-batched ones still need the
+        // GPU-readback rewrite, but the math compensates for the
+        // parent's now-Scale× lossy scale.
+        private const string InteriorRootName = "VAB_Interior_Geometry";
+
+        // Children of the interior root to hide entirely. Today,
+        // just `walls_patch_v16` — that GameObject's static-batched
+        // mesh (under Component_762_1/Mesh1, material
+        // `model_vab_interior_lights`) is the emissive lighting
+        // overlay drawn coplanar with `walls_v17`. At stock scale
+        // KSP keeps it on top via a single batched draw call. Once
+        // we swap each mesh's sharedMesh the two split into separate
+        // draw calls and z-fight visibly across the wall surfaces.
+        // Disabled until we work out the right offset / render-queue
+        // / decal-shader fix; the visible cost is the ceiling and
+        // panel lights stop glowing.
+        private static readonly string[] SkipChildren =
+        {
+            "model_vab_interior_walls_patch_v16",
+        };
 
         // File log alongside Debug.Log so a crash during readback
         // doesn't take its log trail with it.
@@ -86,32 +103,81 @@ namespace Kad
 
         private IEnumerator Run()
         {
-            // Wait for the target mesh to be in the scene. KSP's
+            // Wait for the interior root to be in the scene. KSP's
             // editor loads VABscenery + the level-specific interior
-            // additively; the target GameObject appears once the
-            // interior scene finishes its first frame.
-            GameObject go = null;
+            // additively; the interior GameObject (and its static-
+            // batched children with populated GPU buffers) appears
+            // once the interior scene finishes its first frame.
+            GameObject root = null;
             int waitFrames = 0;
-            while ((go = GameObject.Find(TargetGoName)) == null)
+            while ((root = GameObject.Find(InteriorRootName)) == null)
             {
                 yield return null;
                 if (++waitFrames > 600)
                 {
-                    Log("gave up waiting for " + TargetGoName);
+                    Log("gave up waiting for " + InteriorRootName);
                     yield break;
                 }
             }
-            // Extra frame so the mesh's GPU buffers are guaranteed
-            // populated before we ask Unity for their native handles.
+            // Extra frame so the static-batched meshes' GPU buffers
+            // are guaranteed populated before we ask Unity for the
+            // native handles.
             yield return null;
 
-            MeshFilter mf = go.GetComponent<MeshFilter>();
-            if (mf == null) { Log("no MeshFilter on " + TargetGoName); yield break; }
-            Mesh src = mf.sharedMesh;
-            if (src == null) { Log("no sharedMesh on " + TargetGoName); yield break; }
+            // Hide skipped children before enumerating, so their
+            // MeshFilters drop out of the active-only walk below.
+            foreach (string name in SkipChildren)
+            {
+                Transform t = root.transform.Find(name);
+                if (t != null) t.gameObject.SetActive(false);
+            }
 
-            Log("scaling " + TargetGoName + " by " + Scale +
-                " (vCount=" + src.vertexCount +
+            // Collect static-batched MeshFilters BEFORE we touch the
+            // parent scale. Identified by `sharedMesh.isReadable ==
+            // false` — Unity drops the CPU-side copy after baking
+            // verts into the Combined Mesh, which is the same set as
+            // `MeshRenderer.isPartOfStaticBatch == true` here but
+            // works even if we've already replaced one of them on a
+            // re-entry (paranoia). Active-only — skip-listed children
+            // are already disabled.
+            var targets = new System.Collections.Generic.List<MeshFilter>();
+            foreach (MeshFilter mf in root.GetComponentsInChildren<MeshFilter>())
+            {
+                Mesh m = mf.sharedMesh;
+                if (m != null && !m.isReadable) targets.Add(mf);
+            }
+            Log("interior root scaled to " + Scale + "; " +
+                targets.Count + " static-batched mesh(es) to rewrite");
+
+            // Scale the parent. Non-static children pick up the new
+            // lossyScale through transform inheritance and render at
+            // Scale× without further intervention. Static-batched
+            // children keep drawing at original world position (the
+            // batched draw ignores the transform) until we swap each
+            // one's sharedMesh below — at which point the renderer
+            // returns to the transform-matrix path and the rewritten
+            // local-space verts land at Scale× original world.
+            root.transform.localScale = Vector3.one * Scale;
+
+            for (int i = 0; i < targets.Count; i++)
+            {
+                yield return ScaleMesh(targets[i]);
+            }
+        }
+
+        // Read mf.sharedMesh's vertex + index buffers back from the
+        // GPU, rewrite positions through worldToLocal × Scale, and
+        // swap in a fresh readable Mesh. The parent transform is
+        // expected to already be at the target scale: the
+        // worldToLocalMatrix then includes a 1/Scale factor, so
+        // `worldToLocal(P) * Scale = P` in local space, and the
+        // renderer's localToWorld (with Scale× lossy) takes it back
+        // out to Scale × P in world.
+        private IEnumerator ScaleMesh(MeshFilter mf)
+        {
+            Mesh src = mf.sharedMesh;
+            string name = mf.gameObject.name;
+            Log("scaling " + name + " (vCount=" + src.vertexCount +
                 " subMeshes=" + src.subMeshCount +
                 " indexFormat=" + src.indexFormat + ")");
 
@@ -128,7 +194,7 @@ namespace Kad
             }
             if (posStream != 0)
             {
-                Log("expected Position in stream 0, got " + posStream);
+                Log("expected Position in stream 0 on " + name + ", got " + posStream);
                 yield break;
             }
             int stride = StreamStride(attrs, 0);
@@ -150,7 +216,7 @@ namespace Kad
                 rc => vbResult = rc);
             if (vbResult != vbSize)
             {
-                Log("vertex readback failed: " + NativeBridge.ErrToString(vbResult));
+                Log("vertex readback failed on " + name + ": " + NativeBridge.ErrToString(vbResult));
                 yield break;
             }
 
@@ -165,17 +231,18 @@ namespace Kad
                 rc => ibResult = rc);
             if (ibResult != ibSize)
             {
-                Log("index readback failed: " + NativeBridge.ErrToString(ibResult));
+                Log("index readback failed on " + name + ": " + NativeBridge.ErrToString(ibResult));
                 yield break;
             }
 
             // ---- position rewrite: world → local × Scale ----
             // Verts came back in WORLD space (static batching baked
-            // the renderer's matrix into the vertex data). Once we
-            // assign a new mesh the renderer goes back to using its
-            // transform's matrix, so we have to invert the transform
-            // first; renderer then re-applies it and ends up at the
-            // correct (scaled) world position.
+            // the renderer's matrix into the vertex data — the
+            // Combined Mesh was assembled with identity transforms).
+            // Once we assign a new mesh the renderer goes back to
+            // using its transform's matrix, so we invert the
+            // transform first; renderer then re-applies it and ends
+            // up at Scale × original world.
             Matrix4x4 worldToLocal = mf.transform.worldToLocalMatrix;
             unsafe
             {
@@ -213,7 +280,7 @@ namespace Kad
             dst.RecalculateBounds();
             mf.sharedMesh = dst;
 
-            Log("done. new bounds=" + dst.bounds);
+            Log("done " + name + ". new bounds=" + dst.bounds);
         }
 
         // Pin the destination, submit, schedule the render thread,
