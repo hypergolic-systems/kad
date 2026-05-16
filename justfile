@@ -16,10 +16,32 @@ default:
 mod-build config="Release":
     cd mod/Kad && dotnet build -c {{config}}
 
+# Build the Rust native plugin for the host platform. Output:
+#   libKadNative.dylib on macOS, KadNative.dll on Windows.
+# KSP 1.12.5 ships an x86_64 Mac binary (runs under Rosetta 2 on
+# Apple Silicon), so the dylib targets x86_64-apple-darwin —
+# anything else won't load into KSP's process.
+native-build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd mod/native/kad-native
+    case "$(uname -s)" in
+        Darwin)
+            cargo build --release --target x86_64-apple-darwin
+            ;;
+        MINGW*|MSYS*|CYGWIN*)
+            cargo build --release --target x86_64-pc-windows-msvc
+            ;;
+        *)
+            echo "error: native plugin not supported on $(uname -s)" >&2
+            exit 1
+            ;;
+    esac
+
 # --- Distribution ---
 
 # Build the Kad.zip with KSP's expected GameData/Kad/ layout.
-dist: mod-build
+dist: mod-build native-build
     #!/usr/bin/env bash
     set -euo pipefail
     stage=$(mktemp -d)
@@ -27,7 +49,14 @@ dist: mod-build
 
     mkdir -p "$root/Plugins"
     cp mod/Kad/build/Kad.dll "$root/Plugins/"
-    cp mod/Kad/build/0Harmony.dll "$root/Plugins/"
+    case "$(uname -s)" in
+        Darwin)
+            cp mod/native/kad-native/target/x86_64-apple-darwin/release/libKadNative.dylib "$root/Plugins/"
+            ;;
+        MINGW*|MSYS*|CYGWIN*)
+            cp mod/native/kad-native/target/x86_64-pc-windows-msvc/release/KadNative.dll "$root/Plugins/"
+            ;;
+    esac
     cp LICENSE "$root/"
 
     mkdir -p release
@@ -87,3 +116,4 @@ install ksp_path: dist
 
 clean:
     rm -rf mod/Kad/build mod/Kad/obj release
+    cd mod/native/kad-native && cargo clean

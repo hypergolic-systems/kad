@@ -1,0 +1,40 @@
+# KadNative — Unity native plugin (dylib on macOS, dll on Windows)
+# used by the Kad mod for things that have to touch GPU buffers
+# directly. Today: reading back static-batched VAB wall meshes from
+# the GPU so we can scale the world-space vertex positions and put
+# the resulting (now-readable) mesh back through Unity's renderer.
+#
+# Loaded by KSP / Mono via P/Invoke. Unity calls UnityPluginLoad on
+# first P/Invoke, at which point we capture pointers to Unity's
+# IUnityGraphics / IUnityGraphicsMetal vtables — those are what
+# give us the MTLDevice and MTLCommandQueue we need to issue
+# blit-readback commands against the meshes' GPU buffers.
+
+[package]
+name = "kad-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+# cdylib gives us the platform-correct dynamic library shape (no
+# Rust-specific symbols, C ABI only). The product name maps to
+# `libKadNative.dylib` on macOS / `KadNative.dll` on Windows, which
+# is what `[DllImport("KadNative")]` resolves against from C#.
+crate-type = ["cdylib"]
+name = "KadNative"
+
+[profile.release]
+# We don't expect the plugin to be hot — readback runs once at
+# scene load — but keeping LTO + size optimization on keeps the
+# .dylib tiny so the install is light.
+lto = true
+codegen-units = 1
+opt-level = "z"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# metal-rs wraps id<MTLDevice> / id<MTLBuffer> / id<MTLCommandQueue>
+# etc. in retain-counted Rust types, plus a low-level FFI surface
+# for the rare bits the safe wrappers don't cover. This is the
+# stable, mature option in the ecosystem.
+metal = "0.27"

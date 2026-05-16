@@ -1,5 +1,6 @@
 mod/Kad/build/
 mod/Kad/obj/
+mod/native/kad-native/target/
 release/
 TODO.md
 .DS_Store
