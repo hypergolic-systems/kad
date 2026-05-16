@@ -72,4 +72,13 @@
     </Reference>
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Ship 0Harmony.dll alongside Kad.dll. KSP doesn't provide
+         Harmony itself; bundling our own copy avoids depending on
+         whichever Harmony version another mod might happen to drop
+         into the AssemblyLoader. -->
+    <PackageReference Include="Lib.Harmony" Version="2.3.3"
+                      PrivateAssets="all" />
+  </ItemGroup>
+
 </Project>

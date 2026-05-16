@@ -24,7 +24,10 @@ namespace Kad
         // exterior scenery) stays at stock scale, providing the
         // human-sized scale references that make the building feel
         // huge relative to the vessel.
-        private const float MiniScale = 0.2f;
+        //
+        // internal so the Harmony patch in AttachIconPatch.cs can
+        // read it — keeping it as the single source of truth.
+        internal const float MiniScale = 0.2f;
 
         private void Start()
         {
@@ -44,12 +47,31 @@ namespace Kad
         // so a one-shot scale on PartCreated would get clobbered
         // immediately afterward. We re-apply on every event — cheap,
         // and survives the stock churn.
+        //
+        // Only the root part of a vessel carries the MiniScale on its
+        // transform; every attached child stays at localScale = 1
+        // and inherits the shrink through Unity's transform hierarchy
+        // (lossyScale = parent × child = 0.2 × 1 = 0.2). Setting
+        // 0.2× on every Part independently used to double-multiply
+        // when one became a child of another (lossy ended up at
+        // 0.04 — and the local-position math for the attach node
+        // overlap was solved against the un-doubled coordinate
+        // frame, so the second part also rendered with a noticeable
+        // gap from the parent).
         private void OnEditorPartEvent(ConstructionEventType ev, Part p)
         {
             if (p == null) return;
-            if (p.transform.localScale != Vector3.one * MiniScale)
+            ApplyScale(p);
+        }
+
+        private static void ApplyScale(Part p)
+        {
+            Vector3 target = p.parent == null
+                ? Vector3.one * MiniScale
+                : Vector3.one;
+            if (p.transform.localScale != target)
             {
-                p.transform.localScale = Vector3.one * MiniScale;
+                p.transform.localScale = target;
             }
         }
 
@@ -112,11 +134,12 @@ namespace Kad
                 b.cameraMinDistance + "/" + b.cameraStartDistance);
 
             // Catch parts already in the scene (loaded craft, root
-            // part spawned before our event hook attached).
+            // part spawned before our event hook attached). Same
+            // root-only rule as the event handler.
             Part[] existing = UnityEngine.Object.FindObjectsOfType<Part>();
             for (int i = 0; i < existing.Length; i++)
             {
-                existing[i].transform.localScale = Vector3.one * MiniScale;
+                ApplyScale(existing[i]);
             }
             Debug.Log(LogPrefix + "shrunk " + existing.Length + " pre-existing parts");
         }

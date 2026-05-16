@@ -27,6 +27,7 @@ dist: mod-build
 
     mkdir -p "$root/Plugins"
     cp mod/Kad/build/Kad.dll "$root/Plugins/"
+    cp mod/Kad/build/0Harmony.dll "$root/Plugins/"
     cp LICENSE "$root/"
 
     mkdir -p release
