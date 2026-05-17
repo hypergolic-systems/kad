@@ -19,4 +19,11 @@ DRAGONGLASS_PATH=~/dev/dragonglass just install ~/path/to/KSP
 ```
 
 Builds the mod zip and deploys it under `GameData/Kad/` in the target KSP
-install.
+install (Plugins/ + UI/). `Kad.csproj` references `Dragonglass.Telemetry.dll`
+directly from `$(DragonglassPath)` — there's no vendored copy in the KAD
+repo. Dragonglass itself must be installed alongside KAD in the same KSP
+install (see Dragonglass's own `just install`) for the UI overlay to mount.
+
+The `.kad` workspace file format is defined in `proto/kad.proto`. C# bindings
+are regenerated on every `just mod-build` via `dotnet protogen`; Rust
+consumers (currently `crates/save-cli`) generate via `prost-build`.

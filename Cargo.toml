@@ -1,0 +1,23 @@
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+prost = "0.13"
+prost-build = "0.13"
+
+# Native plugin is tiny and never hot — keep LTO + size opt on so the
+# dylib stays small. Applies to every workspace member but only kad-native
+# really benefits; save-cli is a debug tool, not perf-sensitive.
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "z"

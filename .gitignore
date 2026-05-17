@@ -1,7 +1,19 @@
 mod/Kad/build/
 mod/Kad/obj/
-mod/native/kad-native/target/
+mod/Kad/src/Persistence/Protos/Generated/
+target/
 release/
 TODO.md
 .DS_Store
 game/
+
+# .NET tool cache
+.config/dotnet-tools.json.lock
+
+# UI
+ui/external/
+ui/node_modules/
+ui/**/node_modules/
+ui/**/dist/
+ui/**/.vite/
+ui/**/tsconfig.tsbuildinfo

@@ -1,0 +1,103 @@
+syntax = "proto3";
+
+package kad.v1;
+option csharp_namespace = "Kad.Persistence.Protos";
+
+// KAD on-disk file format. Messages here back .kad (workspace) files.
+// No backwards compatibility — KAD is an active-dev mod with one user;
+// old saves break freely on schema changes. The 8-byte KAD+'W' header
+// (see KadFileFormat.cs) wraps the KadFile envelope below.
+
+// --- Common math ---
+
+message Vec3 {
+  float x = 1;
+  float y = 2;
+  float z = 3;
+}
+
+message Quat {
+  float x = 1;
+  float y = 2;
+  float z = 3;
+  float w = 4;
+}
+
+// --- Top-level envelope ---
+//
+// A .kad file is one Workspace. A thin envelope around the payload so
+// future top-level concerns (file-format metadata, signatures, attached
+// thumbnails, …) can land alongside without bumping field numbers on
+// Workspace itself.
+
+message KadFile {
+  Workspace workspace = 1;
+  bytes thumbnail = 2;      // PNG bytes, 256x256, representative workspace thumb
+  reserved 3 to 9;          // headroom: signature, schema rev tag, etc.
+}
+
+// --- Containers ---
+
+// Workspace is the root authoring unit — like an Onshape document.
+// Holds N sheets (Onshape "tabs"), each of which holds N crafts.
+message Workspace {
+  WorkspaceMetadata metadata = 1;
+  repeated Sheet sheets = 2;
+  reserved 3 to 9;          // headroom: parameters, variables table, etc.
+}
+
+message WorkspaceMetadata {
+  string name = 1;
+  string description = 2;
+  int64  created_unix_ms = 3;
+  int64  modified_unix_ms = 4;
+  string created_by_version = 5;  // KAD build version that wrote this file
+  reserved 6 to 9;
+}
+
+// Sheet is one Onshape-style tab inside a workspace. Holds an ordered
+// list of crafts plus its own display metadata.
+message Sheet {
+  SheetMetadata metadata = 1;
+  repeated Craft crafts = 2;
+  reserved 3 to 9;
+}
+
+message SheetMetadata {
+  string id = 1;            // stable uuid, for cross-sheet refs
+  string name = 2;
+  string description = 3;
+  reserved 4 to 9;
+}
+
+// Craft is one assembly — what KSP would call a vessel.
+message Craft {
+  CraftMetadata metadata = 1;
+  repeated Part parts = 2;
+  reserved 3 to 9;          // headroom: feature tree root, attach graph
+}
+
+message CraftMetadata {
+  string id = 1;            // stable uuid
+  string name = 2;
+  string description = 3;
+  int32  facility = 4;      // EditorFacility enum (1=VAB, 2=SPH)
+  int32  vessel_type = 5;   // VesselType enum
+  bytes  thumbnail = 6;     // PNG bytes, 256x256
+  reserved 7 to 15;         // headroom: cost/mass/stages once computed
+}
+
+// --- Parts ---
+//
+// Placeholder shape. Identity + prefab key + transform. Attach nodes,
+// modules, tweakables, symmetry, feature-tree node ref all land later.
+
+message Part {
+  string id = 1;            // stable uuid within craft
+  string type_id = 2;       // prefab name, e.g. "mk1pod_v2"
+  Vec3   position = 3;      // craft-local
+  Quat   rotation = 4;      // craft-local
+  reserved 5 to 19;         // attach-node graph, parent ref, symmetry
+  reserved 20 to 39;        // module overrides (tank, battery, ...)
+  reserved 40 to 59;        // tweakables (engine balance, gimbal, ...)
+}

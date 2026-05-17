@@ -1,0 +1,14 @@
+{
+  "name": "kad-ui",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*",
+    "external/dragonglass/ui/packages/*"
+  ],
+  "scripts": {
+    "dev": "npm -w @kad/app run dev",
+    "build": "npm -w @kad/app run build",
+    "typecheck": "tsc -b && npm run typecheck -w @kad/app"
+  }
+}
