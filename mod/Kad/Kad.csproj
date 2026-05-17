@@ -83,6 +83,12 @@
       <HintPath>$(KspStubs)/UnityEngine.UI.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <!-- ImageConversion.EncodeToPNG, used by Catalog/KadPartIconCapture
+         to serialise the part-icon render target as a PNG byte[]. -->
+    <Reference Include="UnityEngine.ImageConversionModule">
+      <HintPath>$(KspStubs)/UnityEngine.ImageConversionModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
     <!-- Harmony 2.x ships with KSPCommunityFixes / many other mods.
          We assume it's already in GameData rather than redistributing it. -->
     <Reference Include="0Harmony">

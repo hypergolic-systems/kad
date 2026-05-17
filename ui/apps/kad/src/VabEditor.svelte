@@ -13,11 +13,73 @@
   import { buildTree } from './model/tree';
   import { getPrefab } from './model/prefabs';
   import { mockCraft } from './model/mockCrafts';
+  import PartBrowser from './PartBrowser.svelte';
+  import Hotbar from './Hotbar.svelte';
 
   // ── selection / collapse / fold state ─────────────────────────────────
   let selectedId = $state<PartId | null>('srb_l');
   let foldSymmetry = $state(true);
   let collapsedIds = $state<Set<string>>(new Set());
+
+  // ── part browser + hotbar state ───────────────────────────────────────
+  // Hotbar is paginated: HOTBAR_COUNT pages × SLOTS_PER_HOTBAR slots,
+  // with `activeHotbar` indexing the currently-visible page. Slot index
+  // 0 within a page is the leftmost ("1" key); index 9 is the rightmost
+  // ("0" key). The picker is modal so the active page can't change
+  // while assignment is pending — pickerSlotTarget carries just the
+  // slot index, and assignment writes to `hotbars[activeHotbar][i]`.
+  const HOTBAR_COUNT = 5;
+  const SLOTS_PER_HOTBAR = 10;
+  let browserOpen = $state(false);
+  let pickerSlotTarget = $state<number | null>(null);
+  let hotbars = $state<(string | null)[][]>(
+    Array.from({ length: HOTBAR_COUNT }, () => Array(SLOTS_PER_HOTBAR).fill(null)),
+  );
+  let activeHotbar = $state(0);
+  const currentSlots = $derived(hotbars[activeHotbar] ?? []);
+
+  function openPickerForBrowse(): void {
+    pickerSlotTarget = null;
+    browserOpen = true;
+  }
+  function openPickerForSlot(i: number): void {
+    pickerSlotTarget = i;
+    browserOpen = true;
+  }
+  function closePicker(): void {
+    browserOpen = false;
+    pickerSlotTarget = null;
+  }
+  function assignPartToSlot(partName: string): void {
+    if (pickerSlotTarget == null) return;
+    const slot = pickerSlotTarget;
+    const page = activeHotbar;
+    hotbars = hotbars.map((h, i) =>
+      i === page ? h.map((p, j) => (j === slot ? partName : p)) : h,
+    );
+    closePicker();
+  }
+  function cycleHotbar(delta: number): void {
+    activeHotbar = (activeHotbar + delta + HOTBAR_COUNT) % HOTBAR_COUNT;
+  }
+  // Single click on an empty slot opens the picker — the slot has no
+  // part to spawn, so the click is unambiguous. Filled-slot single
+  // clicks are reserved for the future "spawn this part" gesture and
+  // no-op today. The "edit a filled slot" gesture is double click
+  // (shift-click would be more natural, but DG doesn't forward
+  // KeyboardEvent modifier flags on mouse events through CEF).
+  function onHotbarSlotClick(i: number, _e: MouseEvent): void {
+    const filled = currentSlots[i] != null;
+    if (!filled) openPickerForSlot(i);
+  }
+  function onHotbarSlotDoubleClick(i: number, _e: MouseEvent): void {
+    openPickerForSlot(i);
+  }
+  function hotbarLabel(i: number | null): string | undefined {
+    if (i == null) return undefined;
+    const key = i === 9 ? '0' : String(i + 1);
+    return `HB${activeHotbar + 1} · Slot ${key}`;
+  }
 
   const craft = $derived(mockCraft);
   const rows = $derived(buildTree(craft, getPrefab, { foldSymmetry }));
@@ -100,8 +162,36 @@
   });
 
   // Focus the tree list on mount so kb nav works without an extra click.
+  // Also wire the global Part-Browser hotkey (P) — only opens, never
+  // closes; the modal owns Esc + its own close button so the user has
+  // a single mental model for dismissal.
+  //
+  // `keypress`, not `keydown`. Inside KSP the host is CEF, and DG only
+  // forwards a fixed list of non-character keys (Esc, F-keys, arrows,
+  // Tab, Return, Backspace, Delete, Home/End/PgUp/PgDn) as RAWKEYDOWN
+  // events — letter keys come in as `Input.inputString` → CEF CHAR,
+  // which Chromium dispatches as `keypress` (and `input` on editables)
+  // but **not** `keydown`. `keypress` also fires in regular browsers
+  // for character keys, so dev-mode (npm run dev) still works.
   onMount(() => {
     treeListEl?.focus({ preventScroll: true });
+
+    function isEditable(target: EventTarget | null): boolean {
+      if (!(target instanceof HTMLElement)) return false;
+      const t = target.tagName;
+      if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') return true;
+      return target.isContentEditable;
+    }
+    function onGlobalKey(e: KeyboardEvent): void {
+      if (browserOpen) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key !== 'p' && e.key !== 'P') return;
+      if (isEditable(e.target)) return;
+      e.preventDefault();
+      openPickerForBrowse();
+    }
+    window.addEventListener('keypress', onGlobalKey);
+    return () => window.removeEventListener('keypress', onGlobalKey);
   });
 
   // ── part-class schematic glyphs (1px stroke, 14px viewbox) ────────────
@@ -352,10 +442,16 @@
       </footer>
     </section>
 
-    <!-- ── TOOL RAIL (unchanged) ─────────────────────────────── -->
+    <!-- ── TOOL RAIL ─────────────────────────────────────────── -->
     <aside class="rail" aria-label="Tools">
       {#each tools as tool (tool.id)}
-        <button type="button" class="rail__btn" class:rail__btn--on={tool.active} aria-label={tool.label}>
+        <button
+          type="button"
+          class="rail__btn"
+          class:rail__btn--on={tool.active}
+          aria-label={tool.label}
+          onclick={tool.id === 'catalog' ? openPickerForBrowse : undefined}
+        >
           <span class="rail__icon" aria-hidden="true">{@html tool.icon}</span>
           <span class="rail__lbl">{tool.label}</span>
         </button>
@@ -420,29 +516,26 @@
         </dl>
       </aside>
     {/if}
+
+    <!-- ── PART BROWSER ──────────────────────────────────────── -->
+    <PartBrowser
+      open={browserOpen}
+      onClose={closePicker}
+      onSelect={pickerSlotTarget != null ? assignPartToSlot : undefined}
+      assignLabel={hotbarLabel(pickerSlotTarget)}
+    />
   </div>
 
-  <!-- ── STATUS BAR (unchanged) ────────────────────────────────── -->
-  <footer class="bar bar--bot">
-    <span class="link" title="Link to host">
-      <span class="link__dot"></span>
-      <span>KSP 1.12.5</span>
-      <span class="link__sep">·</span>
-      <span>linked</span>
-    </span>
-    <div class="stats">
-      <span class="stat"><em>parts</em><strong>{totalParts}</strong></span>
-      <span class="stat"><em>mass</em><strong>{totalMass.toFixed(2)} t</strong></span>
-      <span class="stat"><em>Δv</em><strong>1 840 m/s</strong></span>
-      <span class="stat"><em>twr</em><strong>1.42</strong></span>
-    </div>
-    <span class="ver">
-      <span>kad</span>
-      <span class="ver__num">v0.0.0-α2</span>
-      <span class="ver__sep">·</span>
-      <span>interior ×5.000</span>
-    </span>
-  </footer>
+  <!-- ── HOTBAR ──────────────────────────────────────────────── -->
+  <Hotbar
+    slots={currentSlots}
+    onSlotClick={onHotbarSlotClick}
+    onSlotDoubleClick={onHotbarSlotDoubleClick}
+    onPrev={() => cycleHotbar(-1)}
+    onNext={() => cycleHotbar(1)}
+    pageIndex={activeHotbar}
+    pageCount={HOTBAR_COUNT}
+  />
 </div>
 
 <style>
@@ -459,9 +552,9 @@
     --rule-2: rgba(125, 156, 184, 0.26);
     --rule-3: rgba(125, 156, 184, 0.40);
 
-    --text-1: #d9e1ea;
-    --text-2: #8a96a4;
-    --text-3: #5a6573;
+    --text-1: #e8edf2;
+    --text-2: #b0bbc8;
+    --text-3: #8694a4;
 
     --accent:        #6cc5ee;
     --accent-dim:    rgba(108, 197, 238, 0.35);
@@ -476,7 +569,9 @@
     position: fixed;
     inset: 0;
     display: grid;
-    grid-template-rows: 32px 1fr 24px;
+    /* row 3 height is owned by the Hotbar (--hb-h). Keep in sync if
+       Hotbar's height ever changes. */
+    grid-template-rows: 32px 1fr var(--hb-h, 64px);
     color: var(--text-1);
     font-family: 'IBM Plex Sans', sans-serif;
     font-size: 12px;
@@ -508,16 +603,6 @@
     box-shadow: 0 1px 0 0 var(--rule-0);
     animation: fade-in 220ms ease both;
   }
-  .bar--bot {
-    height: 24px;
-    padding: 0 14px;
-    gap: 16px;
-    border-top: 1px solid var(--rule-1);
-    box-shadow: 0 -1px 0 0 var(--rule-0);
-    font-size: 11px;
-    animation: fade-in 220ms ease 240ms both;
-  }
-
   .brand { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; color: var(--accent); }
   .brand__mark { width: 14px; height: 14px; opacity: 0.95; }
   .brand__name {
@@ -553,35 +638,6 @@
   }
   .metric strong { font-weight: 500; font-size: 11px; color: var(--text-1); }
   .metric--clock strong { color: var(--accent); }
-
-  .link {
-    display: inline-flex; align-items: center; gap: 6px;
-    font-family: 'IBM Plex Mono', monospace; color: var(--text-2);
-    font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase;
-  }
-  .link__dot {
-    width: 6px; height: 6px; border-radius: 50%;
-    background: var(--warm); box-shadow: 0 0 6px var(--warm);
-    animation: pulse 2.4s ease-in-out infinite;
-  }
-  .link__sep { color: var(--text-3); }
-  .stats { display: flex; gap: 14px; flex: 1 1 auto; justify-content: center; }
-  .stat {
-    display: inline-flex; align-items: baseline; gap: 5px;
-    font-family: 'IBM Plex Mono', monospace;
-  }
-  .stat em {
-    font-style: normal; font-size: 9px; color: var(--text-3);
-    letter-spacing: 0.1em; text-transform: uppercase;
-  }
-  .stat strong { font-weight: 500; font-size: 11px; color: var(--text-1); }
-  .ver {
-    display: inline-flex; gap: 6px; align-items: baseline;
-    font-family: 'IBM Plex Mono', monospace; font-size: 10px;
-    color: var(--text-3); letter-spacing: 0.04em;
-  }
-  .ver__num { color: var(--text-2); }
-  .ver__sep { opacity: 0.6; }
 
   /* ── DATUM ────────────────────────────────────────────────────── */
   .datum {
@@ -666,7 +722,6 @@
     background: transparent; border: 1px solid transparent;
     color: var(--text-3); cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center;
-    transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
   }
   .win__dock svg, .win__btn svg { width: 10px; height: 10px; }
   .win__dock:hover, .win__btn:hover {
@@ -689,7 +744,6 @@
     background: transparent; border: 1px solid var(--rule-2);
     color: var(--text-3); padding: 1px 6px; border-radius: 2px;
     cursor: pointer; text-transform: uppercase;
-    transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
   }
   .win__meta-toggle:hover { color: var(--accent); border-color: var(--accent-dim); }
   .win__meta-toggle--on { color: var(--warm); border-color: var(--warm); background: var(--warm-bg); }
@@ -769,7 +823,6 @@
     border: none;
     color: var(--text-1);
     font: inherit; text-align: left; cursor: pointer;
-    transition: background 130ms ease, color 130ms ease;
     position: relative;
   }
   .chip::before {
@@ -781,7 +834,6 @@
     content: ''; position: absolute;
     left: 0; top: -1px; bottom: -1px; width: 1px;
     background: var(--rule-3);
-    transition: background 130ms ease, width 130ms ease;
   }
   /* In a stack: spine gets the accent hue + 2px so the sibling column
      reads as a unified group. */
@@ -859,7 +911,6 @@
     border: none;
     color: var(--text-1);
     font: inherit; text-align: left; cursor: pointer;
-    transition: background 130ms ease;
     position: relative;
   }
   .group::before {
@@ -907,7 +958,6 @@
     background: transparent; color: var(--text-2);
     border: 1px solid transparent; cursor: pointer;
     display: flex; align-items: center; justify-content: center;
-    transition: color 130ms ease, background 130ms ease, border-color 130ms ease;
   }
   .rail__btn:hover { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-dim); }
   .rail__btn--on { color: var(--warm); background: var(--warm-bg); border-color: var(--warm); }
@@ -922,7 +972,6 @@
     font-family: 'IBM Plex Mono', monospace; font-size: 10px;
     letter-spacing: 0.06em; color: var(--text-1);
     white-space: nowrap; opacity: 0; pointer-events: none;
-    transition: opacity 130ms ease, transform 130ms ease;
   }
   .rail__btn:hover .rail__lbl, .rail__btn:focus-visible .rail__lbl {
     opacity: 1; transform: translateY(-50%) translateX(0);
@@ -978,9 +1027,5 @@
   @keyframes row-in {
     from { opacity: 0; transform: translateX(-6px); }
     to   { opacity: 1; transform: translateX(0); }
-  }
-  @keyframes pulse {
-    0%, 100% { opacity: 1; box-shadow: 0 0 6px var(--warm); }
-    50%      { opacity: 0.55; box-shadow: 0 0 2px var(--warm); }
   }
 </style>
