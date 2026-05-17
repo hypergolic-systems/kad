@@ -1,145 +1,59 @@
 <script lang="ts">
-  // KAD VAB editor — round-1 layout pass.
+  // KAD VAB editor — round 2 (feature tree).
   //
-  // Aesthetic: "Hangar Console" — vintage aerospace mission-control crossed
-  // with modern CAD precision. Charcoal base, hairline rules, cool cyan
-  // chrome with a warm amber accent reserved for selection / live signals.
-  //
-  // Composition:
-  //   header (32px) — brand · breadcrumb · technical readouts (SCENE/SCALE/UTC)
-  //   middle        — transparent; KSP scene shows through. Two floats inhabit it:
-  //                     • feature-tree panel (top-left)
-  //                     • tool rail (top-right, slim)
-  //                   plus a bottom-right selection inspector and a centred datum.
-  //   status (24px) — link status · craft stats · build version
-  //
-  // Everything beyond the bars floats — there are no full-height side columns.
-  // That gives the viewport the whole width except for ~340px on the left
-  // and ~48px on the right, which is what the user asked for.
+  // Aesthetic carried over from round 1 ("Hangar Console"): charcoal +
+  // cyan chrome + warm amber selection. The tree-rendering logic moved
+  // into model/{craft,prefabs,tree,mockCrafts}.ts; this file now just
+  // mounts the result and adds interactions (select, collapse, kb nav,
+  // symmetry-fold toggle, scroll-to-selected).
 
-  // ── types ──────────────────────────────────────────────────────────────
-  type PartClass = 'pod' | 'tank' | 'engine' | 'srb' | 'decoupler';
-  type AttachLabel = 'TOP' | 'BOT' | 'RAD-L' | 'RAD-R' | 'STK-0' | 'STK-1';
+  import { onMount } from 'svelte';
+  import type { AttachEdge, PartClass, PartId } from './model/craft';
+  import type { Row, StackRow } from './model/tree';
+  import { buildTree } from './model/tree';
+  import { getPrefab } from './model/prefabs';
+  import { mockCraft } from './model/mockCrafts';
 
-  interface PartNode {
-    id: string;
-    name: string;
-    cls: PartClass;
-    mass?: number;
-    attachedVia?: AttachLabel;
-    children?: PartNode[];
-  }
+  // ── selection / collapse / fold state ─────────────────────────────────
+  let selectedId = $state<PartId | null>('srb_l');
+  let foldSymmetry = $state(true);
+  let collapsedIds = $state<Set<string>>(new Set());
 
-  // ── mock craft ─────────────────────────────────────────────────────────
-  const craft: PartNode = {
-    id: 'MK1-POD-0001',
-    name: 'Mk1 Command Pod',
-    cls: 'pod',
-    mass: 0.84,
-    children: [
-      {
-        id: 'FL-T400-0142',
-        name: 'FL-T400 Fuel Tank',
-        cls: 'tank',
-        mass: 2.25,
-        attachedVia: 'BOT',
-        children: [
-          {
-            id: 'LV-T45-2031',
-            name: 'LV-T45 “Swivel”',
-            cls: 'engine',
-            mass: 1.50,
-            attachedVia: 'BOT',
-          },
-        ],
-      },
-      {
-        id: 'TR-18A-0007',
-        name: 'TR-18A Stack Decoupler',
-        cls: 'decoupler',
-        mass: 0.05,
-        attachedVia: 'RAD-L',
-        children: [
-          {
-            id: 'BACC-0088',
-            name: 'BACC “Thumper” SRB',
-            cls: 'srb',
-            mass: 7.65,
-            attachedVia: 'STK-0',
-          },
-        ],
-      },
-      {
-        id: 'TR-18A-0008',
-        name: 'TR-18A Stack Decoupler',
-        cls: 'decoupler',
-        mass: 0.05,
-        attachedVia: 'RAD-R',
-        children: [
-          {
-            id: 'BACC-0089',
-            name: 'BACC “Thumper” SRB',
-            cls: 'srb',
-            mass: 7.65,
-            attachedVia: 'STK-0',
-          },
-        ],
-      },
-    ],
-  };
+  const craft = $derived(mockCraft);
+  const rows = $derived(buildTree(craft, getPrefab, { foldSymmetry }));
+  const visibleRows = $derived(
+    rows.filter((r) => r.collapseChain.every((id) => !collapsedIds.has(id))),
+  );
+  const selectableRowIds = $derived(
+    visibleRows
+      .filter((r): r is StackRow => r.kind === 'stack-member')
+      .map((r) => r.part.id),
+  );
+  const selected = $derived(
+    selectedId ? craft.parts[selectedId] : undefined,
+  );
+  const selectedPrefab = $derived(
+    selected ? getPrefab(selected.typeId) : undefined,
+  );
+  // Find the inboundEdge for the selected part — it's the linked-anchor
+  // row's metadata when the selected part is the anchor of a branch.
+  const selectedInbound = $derived<AttachEdge | null>(
+    rows.find(
+      (r): r is StackRow =>
+        r.kind === 'stack-member' && r.part.id === selectedId && r.linked,
+    )?.inboundEdge ?? null,
+  );
 
-  // ── flatten the tree into rows so each one can render its own guides ──
-  interface Row {
-    part: PartNode;
-    depth: number;
-    isLast: boolean;
-    ancestorsLast: boolean[]; // length === depth; for each ancestor, was it
-                              // the last child of its parent? (controls
-                              // whether that ancestor's vertical guide
-                              // continues past this row)
-  }
+  // ── totals (computed off the model, not the rendered rows) ────────────
+  const totalParts = $derived(Object.keys(craft.parts).length);
+  const totalMass = $derived(
+    Object.values(craft.parts).reduce(
+      (s, p) => s + getPrefab(p.typeId).mass,
+      0,
+    ),
+  );
 
-  function flatten(
-    node: PartNode,
-    depth = 0,
-    isLast = true,
-    ancestorsLast: boolean[] = [],
-  ): Row[] {
-    const out: Row[] = [{ part: node, depth, isLast, ancestorsLast }];
-    const childAncestors = depth === 0 ? [] : [...ancestorsLast, isLast];
-    const kids = node.children ?? [];
-    kids.forEach((kid, i) => {
-      out.push(...flatten(kid, depth + 1, i === kids.length - 1, childAncestors));
-    });
-    return out;
-  }
-
-  const rows = flatten(craft);
-
-  // ── selection / inspector ──────────────────────────────────────────────
-  let selectedId = $state<string>('FL-T400-0142');
-
-  function findNode(root: PartNode, id: string): PartNode | undefined {
-    if (root.id === id) return root;
-    for (const k of root.children ?? []) {
-      const f = findNode(k, id);
-      if (f) return f;
-    }
-    return undefined;
-  }
-  const selected = $derived(findNode(craft, selectedId));
-
-  // ── totals ─────────────────────────────────────────────────────────────
-  function sumMass(n: PartNode): number {
-    return (n.mass ?? 0) + (n.children ?? []).reduce((s, k) => s + sumMass(k), 0);
-  }
-  function countParts(n: PartNode): number {
-    return 1 + (n.children ?? []).reduce((s, k) => s + countParts(k), 0);
-  }
-  const totalMass = sumMass(craft);
-  const totalParts = countParts(craft);
-
-  // ── live UTC clock for the header ──────────────────────────────────────
+  // ── live UTC clock for the header ─────────────────────────────────────
   let now = $state(new Date());
   $effect(() => {
     const t = setInterval(() => { now = new Date(); }, 1000);
@@ -148,6 +62,47 @@
   function fmtClock(d: Date): string {
     return d.toISOString().substring(11, 19);
   }
+
+  // ── collapse helpers ──────────────────────────────────────────────────
+  function toggleCollapse(id: string): void {
+    const next = new Set(collapsedIds);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    collapsedIds = next;
+  }
+  function isCollapsed(id: string): boolean {
+    return collapsedIds.has(id);
+  }
+
+  // ── keyboard navigation ───────────────────────────────────────────────
+  function onTreeKeyDown(e: KeyboardEvent): void {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const ids = selectableRowIds;
+      if (ids.length === 0) return;
+      const dir = e.key === 'ArrowDown' ? 1 : -1;
+      const curIdx = selectedId ? ids.indexOf(selectedId) : -1;
+      const nextIdx = curIdx < 0
+        ? (dir > 0 ? 0 : ids.length - 1)
+        : Math.max(0, Math.min(ids.length - 1, curIdx + dir));
+      selectedId = ids[nextIdx] ?? null;
+    }
+  }
+
+  // ── scroll-to-selected ────────────────────────────────────────────────
+  let treeListEl = $state<HTMLOListElement | null>(null);
+  $effect(() => {
+    if (!selectedId || !treeListEl) return;
+    const el = treeListEl.querySelector<HTMLElement>(
+      `[data-part-id="${CSS.escape(selectedId)}"]`,
+    );
+    el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  });
+
+  // Focus the tree list on mount so kb nav works without an extra click.
+  onMount(() => {
+    treeListEl?.focus({ preventScroll: true });
+  });
 
   // ── part-class schematic glyphs (1px stroke, 14px viewbox) ────────────
   function glyph(cls: PartClass): string {
@@ -162,10 +117,20 @@
         return `<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1" stroke-linejoin="round"><rect x="4" y="1.5" width="6" height="9"/><path d="M4 10.5 L7 13 L10 10.5 Z"/></svg>`;
       case 'decoupler':
         return `<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1"><rect x="1.5" y="6" width="11" height="2.5"/><line x1="4.5" y1="3" x2="4.5" y2="6"/><line x1="9.5" y1="3" x2="9.5" y2="6"/></svg>`;
+      case 'adapter':
+        return `<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1" stroke-linejoin="round"><path d="M5 1.5 L9 1.5 L11 12.5 L3 12.5 Z"/></svg>`;
+      case 'nose':
+        return `<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1" stroke-linejoin="round"><path d="M7 1.5 L11 12.5 L3 12.5 Z"/></svg>`;
+      case 'sci':
+        return `<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1"><circle cx="7" cy="7" r="3.5"/><line x1="7" y1="1.5" x2="7" y2="3.5"/><line x1="7" y1="10.5" x2="7" y2="12.5"/><line x1="1.5" y1="7" x2="3.5" y2="7"/><line x1="10.5" y1="7" x2="12.5" y2="7"/></svg>`;
+      case 'dock':
+        return `<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1"><circle cx="7" cy="7" r="5"/><circle cx="7" cy="7" r="2"/></svg>`;
+      case 'misc':
+        return `<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1" stroke-linejoin="round"><path d="M7 1.5 L12.5 7 L7 12.5 L1.5 7 Z"/></svg>`;
     }
   }
 
-  // ── tool rail icons ────────────────────────────────────────────────────
+  // ── tool rail icons (unchanged from round 1) ──────────────────────────
   interface Tool { id: string; label: string; icon: string; active?: boolean; }
   const tools: Tool[] = [
     { id: 'catalog',  label: 'Part Catalog',  icon: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/></svg>` },
@@ -179,10 +144,26 @@
     { id: 'redo',     label: 'Redo',           icon: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"><path d="M12 8 A4 4 0 0 0 4 8 A4 4 0 0 0 8 12"/><polyline points="10,5 12,8 9,9"/></svg>` },
     { id: 'settings', label: 'Settings',       icon: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1"><circle cx="8" cy="8" r="2.2"/><circle cx="8" cy="8" r="5.5" stroke-dasharray="1.8 1.4"/></svg>` },
   ];
+
+  // Depth → number of structural columns rendered before the chip.
+  // Each column is 18px wide. The k-th column (0-indexed) draws the
+  // depth-k chip's spine continuation. For a depth-N row:
+  //   columns 0..N-2 are always continuation rails (ancestor spines)
+  //   column N-1 is either an elbow (if row.branchEntry) or a
+  //                  continuation rail (the branch's own spine).
+  function railColCount(depth: number): number {
+    return depth;
+  }
+
+  // Stable {#each} key per row across re-builds.
+  function rowKey(r: Row): string {
+    if (r.kind === 'stack-member') return `part:${r.part.id}`;
+    return r.id;
+  }
 </script>
 
 <div class="kad">
-  <!-- ── TOP BAR ─────────────────────────────────────────────────── -->
+  <!-- ── TOP BAR (carried over) ──────────────────────────────────── -->
   <header class="bar bar--top">
     <div class="brand">
       <svg class="brand__mark" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round">
@@ -200,30 +181,19 @@
       <span class="crumbs__sep">›</span>
       <span>sheet · 01</span>
       <span class="crumbs__sep">›</span>
-      <span class="crumbs__cur">craft · 01</span>
+      <span class="crumbs__cur">{craft.name}</span>
       <span class="crumbs__lock" title="Document is auto-saved">◉ live</span>
     </nav>
 
     <div class="metrics">
-      <span class="metric">
-        <em>SCENE</em>
-        <strong>EDITOR / VAB</strong>
-      </span>
-      <span class="metric">
-        <em>SCALE</em>
-        <strong>×5.000</strong>
-      </span>
-      <span class="metric metric--clock">
-        <em>UTC</em>
-        <strong>{fmtClock(now)}</strong>
-      </span>
+      <span class="metric"><em>SCENE</em><strong>EDITOR / VAB</strong></span>
+      <span class="metric"><em>SCALE</em><strong>×5.000</strong></span>
+      <span class="metric metric--clock"><em>UTC</em><strong>{fmtClock(now)}</strong></span>
     </div>
   </header>
 
   <!-- ── MIDDLE (transparent; floats live here) ─────────────────── -->
   <div class="stage">
-    <!-- Centred datum / origin marker. Sits at the editor coordinate
-         origin and gives the viewport a sense of reference frame. -->
     <div class="datum" aria-hidden="true">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="0.8">
         <circle cx="12" cy="12" r="9"/>
@@ -237,7 +207,7 @@
       </div>
     </div>
 
-    <!-- ── FEATURE TREE (floats top-left, dockable) ───────────── -->
+    <!-- ── FEATURE TREE ────────────────────────────────────────── -->
     <section class="win win--tree" aria-label="Feature tree">
       <header class="win__title" data-dock="left">
         <span class="win__grip" aria-hidden="true">
@@ -270,71 +240,122 @@
       <div class="win__meta">
         <span>{totalParts} parts</span>
         <span class="win__meta-dot">·</span>
-        <span>1 root</span>
-        <span class="win__meta-dot">·</span>
         <span>{totalMass.toFixed(2)} t</span>
         <span class="win__meta-dot">·</span>
-        <span>×5.000</span>
+        <button
+          type="button"
+          class="win__meta-toggle"
+          class:win__meta-toggle--on={foldSymmetry}
+          onclick={() => (foldSymmetry = !foldSymmetry)}
+          title="Fold symmetry counterparts into one row"
+        >fold sym</button>
       </div>
 
-      <ol class="rows" role="tree">
-        {#each rows as row, i (row.part.id)}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <ol
+        class="rows"
+        role="tree"
+        tabindex="0"
+        bind:this={treeListEl}
+        onkeydown={onTreeKeyDown}
+      >
+        {#each visibleRows as row, i (rowKey(row))}
+          {@const rowSelected = row.kind === 'stack-member' && row.part.id === selectedId}
+          {@const isInStack = row.kind === 'stack-member' && row.stackLen >= 2}
+          {@const hasBranchEntry = row.branchEntry !== null}
+          {@const isLastBranch = row.branchEntry?.isLastBranch ?? false}
           <li
             class="row"
-            class:row--selected={row.part.id === selectedId}
+            class:row--selected={rowSelected}
+            class:row--in-stack={isInStack}
+            class:row--stack-head={row.kind === 'stack-member' && row.isStackHead}
+            class:row--stack-tail={row.kind === 'stack-member' && row.isStackTail}
+            class:row--group-header={row.kind === 'group-header'}
             style="--row-i: {i};"
             role="treeitem"
-            aria-selected={row.part.id === selectedId}
+            aria-selected={rowSelected}
+            data-part-id={row.kind === 'stack-member' ? row.part.id : undefined}
           >
+            <!--
+              Structural columns to the left of the chip. For a depth-N
+              row, N columns total — each 18px, vertical at left:0.
+              Columns 0..N-2 are ancestor continuation rails. Column
+              N-1 is either the branch elbow (if branchEntry) or this
+              branch's continuation rail.
+            -->
             <span class="row__rail">
-              {#each row.ancestorsLast as last, j (j)}
-                <span class="rail-col" class:rail-col--cont={!last}></span>
+              {#each { length: Math.max(0, railColCount(row.depth) - 1) } as _, j (j)}
+                <span class="rail-col rail-col--cont" aria-hidden="true"></span>
               {/each}
               {#if row.depth > 0}
-                <span
-                  class="elbow"
-                  class:elbow--last={row.isLast}
-                >
-                  <span class="elbow__horiz"></span>
-                  {#if row.part.attachedVia}
-                    <span class="attach">{row.part.attachedVia}</span>
-                  {/if}
-                </span>
+                {#if hasBranchEntry}
+                  <span
+                    class="elbow"
+                    class:elbow--last={isLastBranch}
+                    title={row.branchEntry?.attachLabel}
+                    aria-hidden="true"
+                  >
+                    <span class="elbow__horiz"></span>
+                  </span>
+                {:else}
+                  <span class="rail-col rail-col--cont" aria-hidden="true"></span>
+                {/if}
               {/if}
             </span>
 
-            <button
-              type="button"
-              class="chip"
-              onclick={() => (selectedId = row.part.id)}
-            >
-              <span class="chip__glyph" aria-hidden="true">{@html glyph(row.part.cls)}</span>
-              <span class="chip__name">{row.part.name}</span>
-              <span class="chip__cls">{row.part.cls}</span>
-              <span class="chip__id">{row.part.id}</span>
-            </button>
+            {#if row.kind === 'stack-member'}
+              <button
+                type="button"
+                class="chip"
+                onclick={() => (selectedId = row.part.id)}
+              >
+                <span class="chip__glyph" aria-hidden="true">{@html glyph(row.prefab.cls)}</span>
+                <span class="chip__name">{row.prefab.displayName}</span>
+                {#if row.groupBadge}
+                  <span
+                    class="chip__sym"
+                    title="Symmetric group anchored here"
+                  >{row.groupBadge.method} ×{row.groupBadge.count}</span>
+                {:else if row.linked}
+                  <span class="chip__link" title="Anchor: this part attaches to the outer world">link</span>
+                {/if}
+                <span class="chip__cls">{row.prefab.cls}</span>
+                <span class="chip__id">{row.part.typeId}</span>
+              </button>
+
+            {:else if row.kind === 'group-header'}
+              <button
+                type="button"
+                class="group"
+                class:group--collapsed={isCollapsed(row.id)}
+                onclick={() => toggleCollapse(row.id)}
+                title={isCollapsed(row.id) ? 'Expand symmetry group' : 'Collapse symmetry group'}
+              >
+                <span class="group__chev" aria-hidden="true">
+                  {#if isCollapsed(row.id)}▸{:else}▾{/if}
+                </span>
+                <span class="group__method">{row.method}</span>
+                <span class="group__mult">×{row.count}</span>
+                {#if isCollapsed(row.id)}
+                  <span class="group__summary">+{row.childPartCount} part{row.childPartCount === 1 ? '' : 's'}</span>
+                {/if}
+              </button>
+            {/if}
           </li>
         {/each}
       </ol>
 
       <footer class="win__foot">
-        <span>⌥↑↓ reorder</span>
+        <span>↑↓ navigate</span>
         <span class="win__foot-dot">·</span>
-        <span>⌘F find</span>
-        <span class="win__foot-dot">·</span>
-        <span>↵ open</span>
+        <span>click to select</span>
       </footer>
     </section>
 
-    <!-- ── TOOL RAIL (floats top-right) ──────────────────────── -->
+    <!-- ── TOOL RAIL (unchanged) ─────────────────────────────── -->
     <aside class="rail" aria-label="Tools">
       {#each tools as tool (tool.id)}
-        <button
-          type="button"
-          class="rail__btn"
-          class:rail__btn--on={tool.active}
-          aria-label={tool.label}
-        >
+        <button type="button" class="rail__btn" class:rail__btn--on={tool.active} aria-label={tool.label}>
           <span class="rail__icon" aria-hidden="true">{@html tool.icon}</span>
           <span class="rail__lbl">{tool.label}</span>
         </button>
@@ -344,8 +365,8 @@
       {/each}
     </aside>
 
-    <!-- ── SELECTION INSPECTOR (floats bottom-right, dockable) ─ -->
-    {#if selected}
+    <!-- ── SELECTION INSPECTOR ───────────────────────────────── -->
+    {#if selected && selectedPrefab}
       <aside class="win win--inspector" aria-label="Selection">
         <header class="win__title" data-dock="right">
           <span class="win__grip" aria-hidden="true">
@@ -353,7 +374,7 @@
           </span>
           <span class="win__name">
             <span class="win__name-tag win__name-tag--warm">SEL</span>
-            <span class="win__name-text inspector__title-name">{selected.name}</span>
+            <span class="win__name-text inspector__title-name">{selectedPrefab.displayName}</span>
           </span>
           <span class="win__chips">
             <button type="button" class="win__dock" aria-label="Dock left">
@@ -376,21 +397,32 @@
         </header>
 
         <div class="inspector__id-row">
-          <span class="inspector__id">{selected.id}</span>
-          <span class="inspector__class">{selected.cls.toUpperCase()}</span>
+          <span class="inspector__id">{selected.id} · {selected.typeId}</span>
+          <span class="inspector__class">{selectedPrefab.cls.toUpperCase()}</span>
         </div>
 
         <dl class="inspector__data">
-          <div><dt>mass</dt><dd>{(selected.mass ?? 0).toFixed(2)} t</dd></div>
-          <div><dt>attach</dt><dd>{selected.attachedVia ?? '— (root)'}</dd></div>
-          <div><dt>origin</dt><dd class="inspector__num">0.000  1.250  0.000</dd></div>
+          <div><dt>mass</dt><dd>{selectedPrefab.mass.toFixed(2)} t</dd></div>
+          <div>
+            <dt>attach</dt>
+            <dd>
+              {#if selectedInbound}
+                <span class="inspector__num">{selectedInbound.childNode}</span>
+                <span class="inspector__sep"> → </span>
+                <span class="inspector__num">{selectedInbound.parentNode}</span>
+              {:else}
+                <span class="inspector__dim">— (stack head)</span>
+              {/if}
+            </dd>
+          </div>
+          <div><dt>origin</dt><dd class="inspector__num">0.000  0.000  0.000</dd></div>
           <div><dt>euler</dt><dd class="inspector__num">0.0°  0.0°  0.0°</dd></div>
         </dl>
       </aside>
     {/if}
   </div>
 
-  <!-- ── STATUS BAR ──────────────────────────────────────────────── -->
+  <!-- ── STATUS BAR (unchanged) ────────────────────────────────── -->
   <footer class="bar bar--bot">
     <span class="link" title="Link to host">
       <span class="link__dot"></span>
@@ -398,17 +430,15 @@
       <span class="link__sep">·</span>
       <span>linked</span>
     </span>
-
     <div class="stats">
       <span class="stat"><em>parts</em><strong>{totalParts}</strong></span>
       <span class="stat"><em>mass</em><strong>{totalMass.toFixed(2)} t</strong></span>
       <span class="stat"><em>Δv</em><strong>1 840 m/s</strong></span>
       <span class="stat"><em>twr</em><strong>1.42</strong></span>
     </div>
-
     <span class="ver">
       <span>kad</span>
-      <span class="ver__num">v0.0.0-α1</span>
+      <span class="ver__num">v0.0.0-α2</span>
       <span class="ver__sep">·</span>
       <span>interior ×5.000</span>
     </span>
@@ -416,10 +446,6 @@
 </div>
 
 <style>
-  /* Fonts: IBM Plex Sans (body), Plex Sans Condensed (headers),
-     Plex Mono (IDs, numbers, technical labels). The mainframe-era
-     family gives the whole UI a mission-control gravitas without
-     resorting to the obvious "terminal font". */
   @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap');
 
   :global(:root) {
@@ -446,8 +472,6 @@
     --warm-bg-strong:rgba(240, 185, 107, 0.14);
   }
 
-  /* Shell — transparent overlay; only the bars and floats are visible
-     and grab input. Everything else passes through to the KSP scene. */
   .kad {
     position: fixed;
     inset: 0;
@@ -494,169 +518,92 @@
     animation: fade-in 220ms ease 240ms both;
   }
 
-  /* brand */
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: 0 0 auto;
-    color: var(--accent);
-  }
+  .brand { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; color: var(--accent); }
   .brand__mark { width: 14px; height: 14px; opacity: 0.95; }
   .brand__name {
-    font-family: 'IBM Plex Mono', monospace;
-    font-weight: 600;
-    font-size: 12px;
-    letter-spacing: 0.18em;
-    color: var(--accent);
+    font-family: 'IBM Plex Mono', monospace; font-weight: 600; font-size: 12px;
+    letter-spacing: 0.18em; color: var(--accent);
   }
   .brand__sub {
-    font-size: 11px;
-    color: var(--text-3);
-    letter-spacing: 0.04em;
-    padding-left: 8px;
-    border-left: 1px solid var(--rule-2);
-    margin-left: 2px;
+    font-size: 11px; color: var(--text-3); letter-spacing: 0.04em;
+    padding-left: 8px; border-left: 1px solid var(--rule-2); margin-left: 2px;
   }
 
-  /* breadcrumb */
   .crumbs {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex: 1 1 auto;
-    color: var(--text-2);
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 11px;
-    letter-spacing: 0.02em;
+    display: flex; align-items: center; gap: 8px; flex: 1 1 auto;
+    color: var(--text-2); font-family: 'IBM Plex Mono', monospace;
+    font-size: 11px; letter-spacing: 0.02em;
   }
   .crumbs__sep { color: var(--text-3); opacity: 0.65; }
   .crumbs__cur { color: var(--text-1); }
   .crumbs__lock {
-    margin-left: auto;
-    padding: 1px 6px;
-    border: 1px solid var(--rule-2);
-    border-radius: 2px;
-    color: var(--warm);
-    font-size: 10px;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    margin-left: auto; padding: 1px 6px; border: 1px solid var(--rule-2);
+    border-radius: 2px; color: var(--warm); font-size: 10px;
+    letter-spacing: 0.1em; text-transform: uppercase;
   }
 
-  /* metrics chips on the right of the top bar */
-  .metrics {
-    display: flex;
-    gap: 14px;
-    flex: 0 0 auto;
-  }
+  .metrics { display: flex; gap: 14px; flex: 0 0 auto; }
   .metric {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 6px;
+    display: inline-flex; align-items: baseline; gap: 6px;
     font-family: 'IBM Plex Mono', monospace;
   }
   .metric em {
-    font-style: normal;
-    font-size: 9px;
-    letter-spacing: 0.15em;
-    color: var(--text-3);
-    text-transform: uppercase;
+    font-style: normal; font-size: 9px; letter-spacing: 0.15em;
+    color: var(--text-3); text-transform: uppercase;
   }
-  .metric strong {
-    font-weight: 500;
-    font-size: 11px;
-    color: var(--text-1);
-  }
+  .metric strong { font-weight: 500; font-size: 11px; color: var(--text-1); }
   .metric--clock strong { color: var(--accent); }
 
-  /* status bar pieces */
   .link {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-family: 'IBM Plex Mono', monospace;
-    color: var(--text-2);
-    font-size: 10px;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+    display: inline-flex; align-items: center; gap: 6px;
+    font-family: 'IBM Plex Mono', monospace; color: var(--text-2);
+    font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase;
   }
   .link__dot {
     width: 6px; height: 6px; border-radius: 50%;
-    background: var(--warm);
-    box-shadow: 0 0 6px var(--warm);
+    background: var(--warm); box-shadow: 0 0 6px var(--warm);
     animation: pulse 2.4s ease-in-out infinite;
   }
   .link__sep { color: var(--text-3); }
-  .stats {
-    display: flex;
-    gap: 14px;
-    flex: 1 1 auto;
-    justify-content: center;
-  }
+  .stats { display: flex; gap: 14px; flex: 1 1 auto; justify-content: center; }
   .stat {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 5px;
+    display: inline-flex; align-items: baseline; gap: 5px;
     font-family: 'IBM Plex Mono', monospace;
   }
   .stat em {
-    font-style: normal;
-    font-size: 9px;
-    color: var(--text-3);
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    font-style: normal; font-size: 9px; color: var(--text-3);
+    letter-spacing: 0.1em; text-transform: uppercase;
   }
-  .stat strong {
-    font-weight: 500;
-    font-size: 11px;
-    color: var(--text-1);
-  }
+  .stat strong { font-weight: 500; font-size: 11px; color: var(--text-1); }
   .ver {
-    display: inline-flex;
-    gap: 6px;
-    align-items: baseline;
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 10px;
-    color: var(--text-3);
-    letter-spacing: 0.04em;
+    display: inline-flex; gap: 6px; align-items: baseline;
+    font-family: 'IBM Plex Mono', monospace; font-size: 10px;
+    color: var(--text-3); letter-spacing: 0.04em;
   }
   .ver__num { color: var(--text-2); }
   .ver__sep { opacity: 0.6; }
 
-  /* ── DATUM / ORIGIN MARKER ───────────────────────────────────── */
+  /* ── DATUM ────────────────────────────────────────────────────── */
   .datum {
-    position: absolute;
-    left: 50%; top: 50%;
+    position: absolute; left: 50%; top: 50%;
     transform: translate(-50%, -50%);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-    color: var(--accent);
-    opacity: 0.22;
-    pointer-events: none;
-    user-select: none;
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    color: var(--accent); opacity: 0.22;
+    pointer-events: none; user-select: none;
     animation: fade-in 600ms ease 400ms both;
   }
   .datum svg { width: 36px; height: 36px; }
   .datum__lbl {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
+    display: flex; flex-direction: column; align-items: center;
     font-family: 'IBM Plex Mono', monospace;
-    font-size: 9px;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
-    text-align: center;
-    line-height: 1.5;
+    font-size: 9px; letter-spacing: 0.18em; text-transform: uppercase;
+    text-align: center; line-height: 1.5;
   }
   .datum__nums { letter-spacing: 0.1em; opacity: 0.85; }
 
-  /* ── DOCKABLE WINDOW (shared frame for tree + inspector) ───── */
+  /* ── WINDOWS (carried over) ──────────────────────────────────── */
   .win {
-    position: absolute;
-    display: flex;
-    flex-direction: column;
+    position: absolute; display: flex; flex-direction: column;
     background:
       linear-gradient(180deg, rgba(17, 22, 29, 0.88), rgba(17, 22, 29, 0.80)),
       repeating-linear-gradient(0deg, transparent 0 23px, var(--rule-0) 23px 24px);
@@ -668,507 +615,358 @@
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
   }
-
-  /* docked-to-left window has a flush left edge + a notched
-     bottom-right corner. The dock indicator (vertical accent
-     stripe) anchors it to the edge it's docked against. */
   .win--tree {
-    top: 14px; left: 0;
-    width: 320px;
+    top: 14px; left: 0; width: 320px;
     max-height: calc(100% - 28px);
     border-left: none;
-    clip-path: polygon(
-      0 0,
-      100% 0,
-      100% calc(100% - 10px),
-      calc(100% - 10px) 100%,
-      0 100%
-    );
+    clip-path: polygon(0 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%);
     animation: panel-in-left 360ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
   }
   .win--tree::before {
-    /* dock-anchor stripe — visually pins the window to the left edge */
-    content: '';
-    position: absolute;
-    left: 0; top: 0; bottom: 0;
-    width: 2px;
-    background: var(--accent);
-    opacity: 0.55;
+    content: ''; position: absolute; left: 0; top: 0; bottom: 0;
+    width: 2px; background: var(--accent); opacity: 0.55;
   }
-
   .win--inspector {
-    right: 76px;
-    bottom: 14px;
-    width: 300px;
-    /* this one is floating (not docked) — sits free in the
-       bottom-right and has notched corners on two sides */
-    clip-path: polygon(
-      10px 0,
-      100% 0,
-      100% calc(100% - 10px),
-      calc(100% - 10px) 100%,
-      0 100%,
-      0 10px
-    );
+    right: 76px; bottom: 14px; width: 300px;
+    clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
     animation: panel-in-right 360ms cubic-bezier(0.2, 0.7, 0.2, 1) 200ms both;
   }
 
-  /* ── WINDOW TITLE BAR ───────────────────────────────────────── */
   .win__title {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    height: 22px;
-    padding: 0 6px 0 8px;
+    display: flex; align-items: center; gap: 8px;
+    height: 22px; padding: 0 6px 0 8px;
     background: linear-gradient(180deg, rgba(35, 44, 57, 0.55), rgba(24, 31, 41, 0.55));
     border-bottom: 1px solid var(--rule-2);
-    cursor: grab;
-    user-select: none;
+    cursor: grab; user-select: none;
   }
   .win__title:active { cursor: grabbing; }
-
-  /* drag grip — four short hash lines, like an aerospace doc handle */
   .win__grip {
-    display: inline-flex;
-    flex-direction: column;
-    gap: 2px;
-    padding-right: 4px;
-    border-right: 1px solid var(--rule-2);
-    height: 12px;
-    justify-content: center;
+    display: inline-flex; flex-direction: column; gap: 2px;
+    padding-right: 4px; border-right: 1px solid var(--rule-2);
+    height: 12px; justify-content: center;
   }
-  .win__grip span {
-    display: block;
-    width: 9px;
-    height: 0;
-    border-top: 1px solid var(--rule-3);
-  }
-
-  .win__name {
-    flex: 1 1 auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    min-width: 0;
-  }
+  .win__grip span { display: block; width: 9px; height: 0; border-top: 1px solid var(--rule-3); }
+  .win__name { flex: 1 1 auto; display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
   .win__name-tag {
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 9px;
-    font-weight: 500;
-    color: var(--accent);
-    letter-spacing: 0.12em;
-    padding: 1px 5px;
-    border: 1px solid var(--accent-dim);
-    border-radius: 2px;
-    line-height: 1;
+    font-family: 'IBM Plex Mono', monospace; font-size: 9px; font-weight: 500;
+    color: var(--accent); letter-spacing: 0.12em;
+    padding: 1px 5px; border: 1px solid var(--accent-dim);
+    border-radius: 2px; line-height: 1;
   }
-  .win__name-tag--warm {
-    color: var(--warm);
-    border-color: var(--warm);
-    background: var(--warm-bg);
-  }
+  .win__name-tag--warm { color: var(--warm); border-color: var(--warm); background: var(--warm-bg); }
   .win__name-text {
-    font-family: 'IBM Plex Sans Condensed', sans-serif;
-    font-weight: 500;
-    font-size: 11px;
-    letter-spacing: 0.18em;
-    color: var(--text-1);
-    text-transform: uppercase;
-    white-space: nowrap;
-    overflow: hidden;
+    font-family: 'IBM Plex Sans Condensed', sans-serif; font-weight: 500;
+    font-size: 11px; letter-spacing: 0.18em; color: var(--text-1);
+    text-transform: uppercase; white-space: nowrap; overflow: hidden;
     text-overflow: ellipsis;
   }
-
-  /* window chrome buttons — dock toggles + collapse + close */
-  .win__chips {
-    display: inline-flex;
-    align-items: center;
-    gap: 1px;
-    flex: 0 0 auto;
-  }
-  .win__dock,
-  .win__btn {
-    width: 16px;
-    height: 16px;
-    padding: 0;
-    margin: 0;
-    background: transparent;
-    border: 1px solid transparent;
-    color: var(--text-3);
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+  .win__chips { display: inline-flex; align-items: center; gap: 1px; flex: 0 0 auto; }
+  .win__dock, .win__btn {
+    width: 16px; height: 16px; padding: 0; margin: 0;
+    background: transparent; border: 1px solid transparent;
+    color: var(--text-3); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
     transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
   }
-  .win__dock svg,
-  .win__btn svg { width: 10px; height: 10px; }
-  .win__dock:hover,
-  .win__btn:hover {
-    color: var(--accent);
-    border-color: var(--accent-dim);
-    background: var(--accent-bg);
+  .win__dock svg, .win__btn svg { width: 10px; height: 10px; }
+  .win__dock:hover, .win__btn:hover {
+    color: var(--accent); border-color: var(--accent-dim); background: var(--accent-bg);
   }
-  .win__dock--on {
-    color: var(--accent);
-    border-color: var(--accent-dim);
-    background: var(--accent-bg);
-  }
-  .win__sep {
-    width: 1px;
-    height: 12px;
-    background: var(--rule-2);
-    margin: 0 4px;
-  }
+  .win__dock--on { color: var(--accent); border-color: var(--accent-dim); background: var(--accent-bg); }
+  .win__sep { width: 1px; height: 12px; background: var(--rule-2); margin: 0 4px; }
 
-  /* sub-header strip under the title (meta / craft summary) */
   .win__meta {
     padding: 6px 12px;
     border-bottom: 1px solid var(--rule-1);
     font-family: 'IBM Plex Mono', monospace;
-    font-size: 10px;
-    color: var(--text-3);
-    letter-spacing: 0.06em;
-    display: flex;
-    gap: 6px;
+    font-size: 10px; color: var(--text-3); letter-spacing: 0.06em;
+    display: flex; gap: 6px; align-items: center;
   }
   .win__meta-dot { opacity: 0.5; }
+  .win__meta-toggle {
+    margin-left: auto;
+    font-family: inherit; font-size: inherit; letter-spacing: inherit;
+    background: transparent; border: 1px solid var(--rule-2);
+    color: var(--text-3); padding: 1px 6px; border-radius: 2px;
+    cursor: pointer; text-transform: uppercase;
+    transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+  }
+  .win__meta-toggle:hover { color: var(--accent); border-color: var(--accent-dim); }
+  .win__meta-toggle--on { color: var(--warm); border-color: var(--warm); background: var(--warm-bg); }
 
   .win__foot {
     padding: 6px 12px;
     border-top: 1px solid var(--rule-1);
     background: rgba(10, 13, 18, 0.5);
-    display: flex;
-    gap: 8px;
+    display: flex; gap: 8px;
     font-family: 'IBM Plex Mono', monospace;
-    font-size: 10px;
-    color: var(--text-3);
-    letter-spacing: 0.04em;
+    font-size: 10px; color: var(--text-3); letter-spacing: 0.04em;
   }
   .win__foot-dot { opacity: 0.5; }
 
-  /* tree row list — overflow auto on the body */
+  /* ── TREE ROWS ───────────────────────────────────────────────── */
   .rows {
-    list-style: none;
-    margin: 0;
-    padding: 6px 12px 10px;
-    overflow-y: auto;
-    overflow-x: hidden;
-    flex: 1 1 auto;
+    list-style: none; margin: 0; padding: 6px 12px 10px;
+    overflow-y: auto; overflow-x: hidden; flex: 1 1 auto;
+    outline: none;
   }
+  .rows:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-dim); }
   .rows::-webkit-scrollbar { width: 6px; }
-  .rows::-webkit-scrollbar-thumb {
-    background: var(--rule-2);
-    border-radius: 0;
-  }
+  .rows::-webkit-scrollbar-thumb { background: var(--rule-2); border-radius: 0; }
 
-  /* ── one tree row ────────────────────────────────────────────── */
   .row {
-    display: flex;
-    align-items: stretch;
-    min-height: 30px;
-    margin: 2px 0;
+    /* All row types share one height so a tree of stack-members,
+       group-headers, and branch-entries reads as a uniform list. */
+    display: flex; align-items: stretch;
+    min-height: 28px; margin: 0;
     opacity: 0;
     animation: row-in 320ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
-    animation-delay: calc(140ms + var(--row-i) * 32ms);
+    animation-delay: calc(140ms + var(--row-i) * 28ms);
   }
 
-  /* the guide/rail column on the left of each row */
-  .row__rail {
-    display: flex;
-    align-items: stretch;
-    flex: 0 0 auto;
-    position: relative;
-  }
-  .rail-col {
-    flex: 0 0 18px;
-    position: relative;
-  }
+  .row__rail { display: flex; align-items: stretch; flex: 0 0 auto; position: relative; }
+
+  /* Every structural column (rail-col or elbow) is exactly 18px wide
+     with its vertical line at left:0. That makes verticals across
+     adjacent rows/columns share the same X — no offsets, no gaps.
+     All structural lines use the same accent-dim hue so the chip-spine
+     bars and continuation rails read as one continuous network. */
+  .rail-col { flex: 0 0 18px; position: relative; }
   .rail-col--cont::before {
-    content: '';
-    position: absolute;
-    left: 6px;
-    top: 0;
-    bottom: 0;
-    border-left: 1px solid var(--rule-2);
+    content: ''; position: absolute;
+    left: 0; top: 0; bottom: 0;
+    border-left: 1px solid var(--accent-dim);
   }
 
-  /* the L-shape connecting this row to its parent's vertical line.
-     - vertical: from row top to centre
-     - horizontal: from centre to chip
-     If row is NOT the last child, the vertical continues past centre too. */
-  .elbow {
-    flex: 0 0 22px;
-    position: relative;
-  }
+  .elbow { flex: 0 0 18px; position: relative; }
+  /* Elbow vertical always runs full row height (├─ shape, with the
+     horizontal stub going right at row mid). This keeps the trunk
+     continuous through the branch row — the parent's main-stack spine
+     and the elbow's vertical share the same column, so they read as
+     one uninterrupted line that has a branch coming off it. */
   .elbow::before {
-    /* vertical half */
-    content: '';
-    position: absolute;
-    left: 6px;
-    top: 0;
-    bottom: 50%;
-    border-left: 1px solid var(--rule-2);
-  }
-  .elbow:not(.elbow--last)::after {
-    /* vertical continues below midpoint */
-    content: '';
-    position: absolute;
-    left: 6px;
-    top: 50%;
-    bottom: 0;
-    border-left: 1px solid var(--rule-2);
+    content: ''; position: absolute;
+    left: 0; top: 0; bottom: 0;
+    border-left: 1px solid var(--accent-dim);
   }
   .elbow__horiz {
-    position: absolute;
-    left: 6px;
-    top: 50%;
-    width: 14px;
-    height: 0;
-    border-top: 1px solid var(--rule-2);
-  }
-  /* the attach-node label — the visual signature of the tree */
-  .attach {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    z-index: 1;
-    padding: 1px 4px;
-    background: var(--ink-1);
-    border: 1px solid var(--rule-2);
-    border-radius: 2px;
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 8.5px;
-    font-weight: 500;
-    letter-spacing: 0.08em;
-    color: var(--accent);
-    white-space: nowrap;
-    line-height: 1;
+    position: absolute; left: 0; top: 50%;
+    width: 18px; height: 0;
+    border-top: 1px solid var(--accent-dim);
   }
 
-  /* ── the part chip ───────────────────────────────────────────── */
+  /* ── chip — row entry, NOT a button-card ───────────────────────
+     The structural lines (rails, elbows, spine) carry the tree feel.
+     Chips are text-with-icon hanging off those lines: no persistent
+     border, transparent background. Selection / hover wash a tint
+     across the whole row instead of "boxing" it. */
   .chip {
     flex: 1 1 auto;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 30px;
-    padding: 0 10px 0 8px;
-    background: rgba(24, 31, 41, 0.78);
-    border: 1px solid var(--rule-1);
+    display: flex; align-items: center; gap: 8px;
+    min-height: 28px;
+    padding: 0 8px 0 10px;
+    background: transparent;
+    border: none;
     color: var(--text-1);
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-    transition: border-color 130ms ease, background 130ms ease, transform 130ms ease;
+    font: inherit; text-align: left; cursor: pointer;
+    transition: background 130ms ease, color 130ms ease;
     position: relative;
   }
   .chip::before {
-    /* left datum bar — colored when selected */
-    content: '';
-    position: absolute;
-    left: -1px; top: -1px; bottom: -1px;
+    /* Left spine — the structural line for this row's stack. Sits at
+       the chip's left edge (left:0), 1px wide, in the same colour as
+       the rest of the tree's structural rails so they all read as one
+       continuous network. Extends 1px above/below the row so adjacent
+       in-stack siblings merge into a single uninterrupted column. */
+    content: ''; position: absolute;
+    left: 0; top: -1px; bottom: -1px; width: 1px;
+    background: var(--rule-3);
+    transition: background 130ms ease, width 130ms ease;
+  }
+  /* In a stack: spine gets the accent hue + 2px so the sibling column
+     reads as a unified group. */
+  .row--in-stack .chip::before {
+    background: var(--accent-dim);
     width: 2px;
-    background: var(--rule-2);
-    transition: background 130ms ease;
   }
   .chip:hover {
-    border-color: var(--accent-dim);
-    background: rgba(28, 38, 50, 0.85);
+    background: linear-gradient(90deg, var(--accent-bg) 0%, transparent 80%);
+    color: var(--text-1);
   }
   .chip:hover::before { background: var(--accent); }
   .row--selected .chip {
-    border-color: var(--warm);
-    background: var(--warm-bg-strong);
-    color: var(--text-1);
+    background: linear-gradient(90deg, var(--warm-bg-strong) 0%, var(--warm-bg) 70%, transparent);
   }
-  .row--selected .chip::before { background: var(--warm); }
+  .row--selected .chip::before { background: var(--warm); width: 2px; }
 
   .chip__glyph {
-    flex: 0 0 14px;
-    width: 14px; height: 14px;
-    display: inline-flex;
-    color: var(--accent);
+    flex: 0 0 14px; width: 14px; height: 14px;
+    display: inline-flex; color: var(--accent);
   }
   .row--selected .chip__glyph { color: var(--warm); }
   .chip__glyph :global(svg) { width: 100%; height: 100%; }
 
   .chip__name {
-    flex: 1 1 auto;
-    font-size: 12px;
-    color: var(--text-1);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    flex: 1 1 auto; font-size: 12px; color: var(--text-1);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .chip__cls {
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 9px;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--text-3);
-    padding: 1px 4px;
-    border: 1px solid var(--rule-1);
-    border-radius: 2px;
+  /* Link "badge" is now inline text — small dim warm word, no box.
+     The structural meaning (this part anchors a branch) is carried
+     by its prominence in the row, not by a separate boxed chip. */
+  .chip__link {
     flex: 0 0 auto;
+    font-family: 'IBM Plex Mono', monospace; font-size: 9.5px;
+    letter-spacing: 0.16em; text-transform: uppercase;
+    color: var(--warm); opacity: 0.9;
+  }
+  .chip__link::before { content: '⌐ '; opacity: 0.75; }
+
+  /* Symmetry-group badge inline on the anchor chip (rule 1: anchor
+     has no top/bottom stack nodes, so the group wrapper row collapses
+     into here). Reads `mirror ×2` / `radial ×4` in warm mono caps —
+     same visual register as `link` so the eye groups them as the same
+     kind of "this row carries cross-row structural meaning" marker. */
+  .chip__sym {
+    flex: 0 0 auto;
+    font-family: 'IBM Plex Mono', monospace; font-size: 9.5px;
+    letter-spacing: 0.16em; text-transform: uppercase;
+    color: var(--warm); opacity: 0.95;
+  }
+  .chip__sym::before { content: '⫶ '; opacity: 0.75; }
+  .chip__cls {
+    /* Class tag is secondary — kill the border, just dim mono text. */
+    flex: 0 0 auto;
+    font-family: 'IBM Plex Mono', monospace; font-size: 9px;
+    letter-spacing: 0.1em; text-transform: uppercase;
+    color: var(--text-3);
   }
   .chip__id {
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 10px;
-    color: var(--text-2);
-    letter-spacing: 0.02em;
     flex: 0 0 auto;
+    font-family: 'IBM Plex Mono', monospace; font-size: 10px;
+    color: var(--text-3); letter-spacing: 0.02em; opacity: 0.7;
+    max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
 
-  /* ── TOOL RAIL ───────────────────────────────────────────────── */
+  /* ── group-header — text-only, no box ─────────────────────────
+     Reads as inline text (chevron · method · multiplier) so it belongs
+     to the same tree-of-lines as the chips around it. */
+  .group {
+    flex: 1 1 auto;
+    display: flex; align-items: center; gap: 8px;
+    min-height: 28px;
+    padding: 0 8px 0 10px;
+    background: transparent;
+    border: none;
+    color: var(--text-1);
+    font: inherit; text-align: left; cursor: pointer;
+    transition: background 130ms ease;
+    position: relative;
+  }
+  .group::before {
+    /* Spine bar — visually the same as a chip's, since this row sits
+       in the substack's column. */
+    content: ''; position: absolute;
+    left: 0; top: -1px; bottom: -1px; width: 2px;
+    background: var(--accent-dim);
+  }
+  .group:hover {
+    background: linear-gradient(90deg, var(--accent-bg) 0%, transparent 80%);
+  }
+  .group__chev {
+    color: var(--accent); font-size: 10px; line-height: 1;
+    width: 10px; text-align: center;
+  }
+  .group__method {
+    font-family: 'IBM Plex Mono', monospace; font-size: 10px; font-weight: 500;
+    color: var(--accent); letter-spacing: 0.16em; text-transform: uppercase;
+  }
+  .group__mult {
+    font-family: 'IBM Plex Mono', monospace; font-size: 11px; font-weight: 600;
+    color: var(--warm);
+  }
+  .group__summary {
+    margin-left: auto;
+    font-family: 'IBM Plex Mono', monospace; font-size: 10px;
+    color: var(--text-3); letter-spacing: 0.04em;
+  }
+
+  /* ── tool rail (unchanged) ──────────────────────────────────── */
   .rail {
-    position: absolute;
-    top: 14px; right: 14px;
-    width: 48px;
-    padding: 8px 0;
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 2px;
-    background:
-      linear-gradient(180deg, rgba(17, 22, 29, 0.86), rgba(17, 22, 29, 0.78));
+    position: absolute; top: 14px; right: 14px;
+    width: 48px; padding: 8px 0;
+    display: flex; flex-direction: column; align-items: stretch; gap: 2px;
+    background: linear-gradient(180deg, rgba(17, 22, 29, 0.86), rgba(17, 22, 29, 0.78));
     border: 1px solid var(--rule-2);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-    clip-path: polygon(
-      0 0,
-      100% 0,
-      100% 100%,
-      10px 100%,
-      0 calc(100% - 10px)
-    );
-    box-shadow:
-      0 1px 0 0 var(--rule-0) inset,
-      0 24px 60px -20px rgba(0,0,0,0.55);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+    box-shadow: 0 1px 0 0 var(--rule-0) inset, 0 24px 60px -20px rgba(0,0,0,0.55);
     animation: panel-in-right 360ms cubic-bezier(0.2, 0.7, 0.2, 1) 80ms both;
   }
   .rail__btn {
-    position: relative;
-    height: 38px;
-    margin: 0 6px;
-    padding: 0;
-    background: transparent;
-    color: var(--text-2);
-    border: 1px solid transparent;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    position: relative; height: 38px; margin: 0 6px; padding: 0;
+    background: transparent; color: var(--text-2);
+    border: 1px solid transparent; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
     transition: color 130ms ease, background 130ms ease, border-color 130ms ease;
   }
-  .rail__btn:hover {
-    color: var(--accent);
-    background: var(--accent-bg);
-    border-color: var(--accent-dim);
-  }
-  .rail__btn--on {
-    color: var(--warm);
-    background: var(--warm-bg);
-    border-color: var(--warm);
-  }
+  .rail__btn:hover { color: var(--accent); background: var(--accent-bg); border-color: var(--accent-dim); }
+  .rail__btn--on { color: var(--warm); background: var(--warm-bg); border-color: var(--warm); }
   .rail__icon { width: 16px; height: 16px; display: inline-flex; }
   .rail__icon :global(svg) { width: 100%; height: 100%; }
   .rail__lbl {
-    position: absolute;
-    right: calc(100% + 8px);
-    top: 50%;
+    position: absolute; right: calc(100% + 8px); top: 50%;
     transform: translateY(-50%) translateX(4px);
     padding: 4px 8px;
     background: rgba(10, 13, 18, 0.94);
     border: 1px solid var(--rule-2);
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 10px;
-    letter-spacing: 0.06em;
-    color: var(--text-1);
-    white-space: nowrap;
-    opacity: 0;
-    pointer-events: none;
+    font-family: 'IBM Plex Mono', monospace; font-size: 10px;
+    letter-spacing: 0.06em; color: var(--text-1);
+    white-space: nowrap; opacity: 0; pointer-events: none;
     transition: opacity 130ms ease, transform 130ms ease;
   }
-  .rail__btn:hover .rail__lbl,
-  .rail__btn:focus-visible .rail__lbl {
-    opacity: 1;
-    transform: translateY(-50%) translateX(0);
+  .rail__btn:hover .rail__lbl, .rail__btn:focus-visible .rail__lbl {
+    opacity: 1; transform: translateY(-50%) translateX(0);
   }
   .rail__divider {
-    display: block;
-    margin: 4px 12px;
-    height: 0;
-    border-top: 1px solid var(--rule-1);
+    display: block; margin: 4px 12px; height: 0; border-top: 1px solid var(--rule-1);
   }
 
-  /* ── INSPECTOR BODY (window chrome comes from .win/.win__title) ─ */
+  /* ── inspector body ──────────────────────────────────────────── */
   .inspector__title-name {
-    /* the part name in the title bar uses the selection (warm) hue */
-    color: var(--warm);
-    letter-spacing: 0.04em;
-    text-transform: none;
-    font-family: 'IBM Plex Sans Condensed', sans-serif;
-    font-size: 12px;
+    color: var(--warm); letter-spacing: 0.04em; text-transform: none;
+    font-family: 'IBM Plex Sans Condensed', sans-serif; font-size: 12px;
   }
   .inspector__id-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 6px 12px;
-    border-bottom: 1px solid var(--rule-1);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 12px; border-bottom: 1px solid var(--rule-1);
     font-family: 'IBM Plex Mono', monospace;
-    font-size: 10px;
-    color: var(--text-2);
-    letter-spacing: 0.04em;
+    font-size: 10px; color: var(--text-2); letter-spacing: 0.04em;
   }
   .inspector__id { color: var(--text-2); }
   .inspector__class {
-    color: var(--text-3);
-    padding: 1px 5px;
-    border: 1px solid var(--rule-1);
-    border-radius: 2px;
-    font-size: 9px;
-    letter-spacing: 0.16em;
+    color: var(--text-3); padding: 1px 5px;
+    border: 1px solid var(--rule-1); border-radius: 2px;
+    font-size: 9px; letter-spacing: 0.16em;
   }
   .inspector__data {
-    margin: 0;
-    padding: 10px 12px 12px;
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 8px 16px;
+    margin: 0; padding: 10px 12px 12px;
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px 16px;
   }
-  .inspector__data > div {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
+  .inspector__data > div { display: flex; flex-direction: column; gap: 1px; }
   .inspector__data dt {
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 9px;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: var(--text-3);
+    font-family: 'IBM Plex Mono', monospace; font-size: 9px;
+    letter-spacing: 0.16em; text-transform: uppercase; color: var(--text-3);
   }
-  .inspector__data dd {
-    margin: 0;
-    font-size: 12px;
-    color: var(--text-1);
-  }
+  .inspector__data dd { margin: 0; font-size: 12px; color: var(--text-1); }
   .inspector__num {
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 11px;
-    letter-spacing: 0.04em;
-    color: var(--warm);
+    font-family: 'IBM Plex Mono', monospace; font-size: 11px;
+    letter-spacing: 0.04em; color: var(--warm);
   }
+  .inspector__sep { color: var(--text-3); padding: 0 2px; }
+  .inspector__dim { color: var(--text-3); font-family: 'IBM Plex Mono', monospace; font-size: 11px; }
 
   /* ── ANIMATIONS ──────────────────────────────────────────────── */
-  @keyframes fade-in {
-    from { opacity: 0; }
-    to   { opacity: 1; }
-  }
+  @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
   @keyframes panel-in-left {
     from { opacity: 0; transform: translateX(-14px); }
     to   { opacity: 1; transform: translateX(0); }
