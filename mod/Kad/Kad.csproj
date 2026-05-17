@@ -71,6 +71,16 @@
       <HintPath>$(KspStubs)/UnityEngine.CoreModule.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <Reference Include="UnityEngine.UI">
+      <HintPath>$(KspStubs)/UnityEngine.UI.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <!-- Harmony 2.x ships with KSPCommunityFixes / many other mods.
+         We assume it's already in GameData rather than redistributing it. -->
+    <Reference Include="0Harmony">
+      <HintPath>$(KspStubs)/0Harmony.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
   </ItemGroup>
 
 </Project>
