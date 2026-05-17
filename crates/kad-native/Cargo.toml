@@ -12,9 +12,10 @@
 
 [package]
 name = "kad-native"
-version = "0.1.0"
-edition = "2021"
-publish = false
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
 
 [lib]
 # cdylib gives us the platform-correct dynamic library shape (no
@@ -23,14 +24,6 @@ publish = false
 # is what `[DllImport("KadNative")]` resolves against from C#.
 crate-type = ["cdylib"]
 name = "KadNative"
-
-[profile.release]
-# We don't expect the plugin to be hot — readback runs once at
-# scene load — but keeping LTO + size optimization on keeps the
-# .dylib tiny so the install is light.
-lto = true
-codegen-units = 1
-opt-level = "z"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # metal-rs wraps id<MTLDevice> / id<MTLBuffer> / id<MTLCommandQueue>
