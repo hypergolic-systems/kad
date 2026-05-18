@@ -70,6 +70,12 @@ export interface KadPartCatalogOps {
    *  or if no editor is live; auto-drops a currently-held part first
    *  via stock's OnPartListBackgroundTap. */
   pickPart(partName: string): void;
+  /** Substitute the currently-held part for `partName`, preserving the
+   *  cursor-space position and the user-applied attRotation accumulator.
+   *  Silently no-ops if FSM isn't in st_place (nothing in hand) or if
+   *  PartLoader doesn't know the name. Drives the E-key tap-cycle and
+   *  the radial menu's release-commit gesture. */
+  swapHeldPart(partName: string): void;
 }
 
 export const KadPartCatalogTopic =

@@ -18,6 +18,14 @@ namespace Kad
     [KSPAddon(KSPAddon.Startup.EditorAny, false)]
     public class EditorScaler : MonoBehaviour
     {
+        // Stock's 3 m min × 5 m scale = 15 m, which is way too far
+        // out for inspecting an attach node or a small radial part.
+        // Override the floor with a small absolute value so the player
+        // can pull in to fender-bender range. Anything below ~1 m has
+        // the near clip plane (0.5 m) starting to slice through parts;
+        // 1.5 m keeps the whole part visible at minimum zoom.
+        private const float CameraMinDistanceM = 1.5f;
+
         private void Start()
         {
             float s = InteriorScaler.Scale;
@@ -27,7 +35,7 @@ namespace Kad
             {
                 eb.cameraStartDistance *= s;
                 eb.cameraMaxDistance *= s;
-                eb.cameraMinDistance *= s;
+                eb.cameraMinDistance = CameraMinDistanceM;
                 eb.cameraOffsetBounds = Scale(eb.cameraOffsetBounds, s);
                 eb.constructionBounds = Scale(eb.constructionBounds, s);
             }
@@ -58,7 +66,7 @@ namespace Kad
         {
             c.minHeight *= s;
             c.maxHeight *= s;
-            c.minDistance *= s;
+            c.minDistance = CameraMinDistanceM;
             c.maxDistance *= s;
             c.startDistance *= s;
             c.initialHeight *= s;
@@ -75,7 +83,7 @@ namespace Kad
         {
             c.minHeight *= s;
             c.maxHeight *= s;
-            c.minDistance *= s;
+            c.minDistance = CameraMinDistanceM;
             c.maxDistance *= s;
             c.startDistance *= s;
             c.initialHeight *= s;

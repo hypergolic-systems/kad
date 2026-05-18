@@ -131,6 +131,70 @@ namespace Kad
                 // EditorLogic, so a one-shot disable is sufficient.
                 GameObject lss = (GameObject)LaunchSiteSelectorField.GetValue(el);
                 if (lss != null) lss.SetActive(false);
+
+                // Recentre the editor camera. Two layers of stock
+                // shift to undo:
+                //
+                //   1. `Camera.rect` — stock sets a left-margin into
+                //      the prefab so the camera viewport occupies
+                //      only the right portion of the screen, leaving
+                //      a strip for the parts panel. Reset to full
+                //      screen.
+                //
+                //   2. `CameraOffCenter` MonoBehaviour — stock also
+                //      attaches an off-axis projection driver that,
+                //      every LateUpdate, overwrites the camera's
+                //      `projectionMatrix` with a horizontally-shifted
+                //      one (M[0][2] ≈ -0.13). This stacks on top of
+                //      the rect shift and is the dominant cause of
+                //      the rocket appearing right-of-centre. Just
+                //      setting `rect` doesn't help — the off-axis
+                //      driver re-applies the shift on the next frame.
+                //      Destroy both `EditorCameraOffset` (which
+                //      `[RequireComponent]`s CameraOffCenter, so kill
+                //      it first) and `CameraOffCenter`, then reset
+                //      the projection so the auto-computed centred
+                //      matrix takes over.
+                if (el.editorCamera != null)
+                {
+                    el.editorCamera.rect = new Rect(0f, 0f, 1f, 1f);
+
+                    // EditorCameraOffset rewrites CameraOffCenter.x to
+                    // SidebarPixelWidth/Screen.width every Update.
+                    // Destroy it first — it's `[RequireComponent]`-bound
+                    // to CameraOffCenter, but at runtime that only
+                    // matters in the editor inspector; runtime Destroy
+                    // succeeds either way.
+                    EditorCameraOffset offsetDriver =
+                        el.editorCamera.GetComponent<EditorCameraOffset>();
+                    if (offsetDriver != null) Destroy(offsetDriver);
+
+                    // Zero the shift *before* Destroy. Destroy is queued
+                    // to end-of-frame, so CameraOffCenter.LateUpdate may
+                    // still fire once more this frame; with x/y zero it
+                    // writes a centred projection matrix that we keep
+                    // forever (no component left to re-shift it). Then
+                    // ResetProjectionMatrix clears the override flag —
+                    // belt-and-braces for the case where Unity recomputes
+                    // before LateUpdate gets a chance to set it.
+                    //
+                    // Without this zeroing, the destroy-then-reset
+                    // sequence loses a race: LateUpdate fires after our
+                    // ResetProjectionMatrix and locks the stale shifted
+                    // matrix in for the rest of the session — which
+                    // causes a parallax-during-zoom because the projection
+                    // is off-axis even after the component is gone.
+                    CameraOffCenter offCenter =
+                        el.editorCamera.GetComponent<CameraOffCenter>();
+                    if (offCenter != null)
+                    {
+                        offCenter.x = 0f;
+                        offCenter.y = 0f;
+                        Destroy(offCenter);
+                    }
+
+                    el.editorCamera.ResetProjectionMatrix();
+                }
             }
         }
 

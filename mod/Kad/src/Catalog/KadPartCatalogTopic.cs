@@ -73,10 +73,19 @@ public sealed class KadPartCatalogTopic : Topic {
   //     "ship is empty → first part becomes root" case via OnPodSpawn,
   //     drops a currently-held part if FSM is in st_place, and otherwise
   //     calls SpawnPart and transitions to st_place.
+  //
+  //   swapHeldPart [partName: string]
+  //     Substitute the currently-held part for a different AvailablePart,
+  //     preserving the player's cursor-space transform (position + the
+  //     user-applied attRotation accumulator). No-op when nothing is
+  //     held — drives the UI's E-key tap-cycle and radial commit.
   public override void HandleOp(string op, List<object> args) {
     switch (op) {
       case "pickPart":
         HandlePickPart(args);
+        break;
+      case "swapHeldPart":
+        HandleSwapHeldPart(args);
         break;
       default:
         base.HandleOp(op, args);
@@ -113,6 +122,91 @@ public sealed class KadPartCatalogTopic : Topic {
     // state and spawns through SpawnPart / OnPodSpawn as usual.
     editor.OnPartListBackgroundTap();
     editor.OnPartListIconTap(ap);
+  }
+
+  private static void HandleSwapHeldPart(List<object> args) {
+    if (args == null || args.Count < 1) {
+      Debug.LogWarning("[KAD] swapHeldPart: missing partName arg");
+      return;
+    }
+    string partName = args[0] as string;
+    if (string.IsNullOrEmpty(partName)) {
+      Debug.LogWarning("[KAD] swapHeldPart: partName must be a non-empty string");
+      return;
+    }
+    EditorLogic editor = EditorLogic.fetch;
+    if (editor == null) {
+      Debug.LogWarning("[KAD] swapHeldPart: EditorLogic.fetch is null (not in editor?)");
+      return;
+    }
+    // EditorLogicBase.selectedPart is protected; the public static
+    // accessor is the only way to peek at it from outside.
+    Part current = EditorLogic.SelectedPart;
+    if (current == null) {
+      // Not in st_place — nothing to swap. UI should gate on
+      // kadEditorState.heldPart, but the server is the source of
+      // truth, so we just no-op rather than escalating.
+      return;
+    }
+    // Asking to swap to the part already in hand: skip. The drop+spawn
+    // would still work but cause a visible one-frame flicker.
+    if (current.partInfo != null && current.partInfo.name == partName) {
+      return;
+    }
+    AvailablePart ap = PartLoader.getPartInfoByName(partName);
+    if (ap == null) {
+      Debug.LogWarning("[KAD] swapHeldPart: no part '" + partName + "' in PartLoader");
+      return;
+    }
+
+    // Capture the transform fields a player would expect to survive a
+    // mid-place substitution:
+    //   • world position — so the new variant appears under the cursor,
+    //     not snapped to the drag-plane projection. SpawnPart's
+    //     dragOverPlane call already projects roughly here, but only
+    //     when the cursor is over the plane (false when hovered over
+    //     existing geometry) — re-applying captured position covers both.
+    //   • attRotation — the user-applied rotation accumulator (Q/E/W/S
+    //     in stock). st_place.OnUpdate re-derives the world rotation each
+    //     frame from `vesselRotation * initRotation * attRotation`, so
+    //     restoring this is enough for the visual rotation to track.
+    //
+    // We don't preserve currentNodeIndex (the cycled attach node) —
+    // different part prefabs have different node layouts, so the index
+    // wouldn't have a consistent meaning across the swap.
+    Vector3 capturedPos = current.transform.position;
+    Quaternion capturedAttRot = current.attRotation;
+
+    // Same drop+spawn flow as pickPart: BackgroundTap returns the FSM
+    // to st_idle (deleting the held part), then IconTap re-enters
+    // st_place via SpawnPart. Both are synchronous — by the time we
+    // return from IconTap, editor.selectedPart is the new Part.
+    //
+    // Suppress the drop's delete sound across the swap. `deletePart`
+    // plays it via `audioSource.PlayOneShot(deletePartClip)` and the
+    // pickup sound from OnPartListIconTap fires on the same frame —
+    // the two overlap into a loud click. AudioSource.PlayOneShot(null)
+    // no-ops, so we null the clip for the duration of the swap and
+    // restore afterwards. Wrapped in try/finally so a mid-swap throw
+    // can't leave the player with permanently silent deletes.
+    AudioClip savedDeleteClip = editor.deletePartClip;
+    editor.deletePartClip = null;
+    try {
+      editor.OnPartListBackgroundTap();
+      editor.OnPartListIconTap(ap);
+    } finally {
+      editor.deletePartClip = savedDeleteClip;
+    }
+
+    Part fresh = EditorLogic.SelectedPart;
+    if (fresh == null) {
+      // SpawnPart bailed (rare; usually means the prefab failed to
+      // instantiate). Nothing to restore — the player sees an empty
+      // hand and can re-pick.
+      return;
+    }
+    fresh.transform.position = capturedPos;
+    fresh.attRotation = capturedAttRot;
   }
 
   public override void WriteData(StringBuilder sb) {

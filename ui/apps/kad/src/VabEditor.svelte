@@ -9,19 +9,32 @@
 
   import { onMount } from 'svelte';
   import { getKsp } from '@dragonglass/telemetry/svelte';
-  import type { AttachEdge, PartClass, PartId } from './model/craft';
+  import type { PartClass, PartId } from './model/craft';
   import type { Row, StackRow } from './model/tree';
   import { buildTree } from './model/tree';
   import { getPrefab } from './model/prefabs';
   import { mockCraft } from './model/mockCrafts';
   import PartBrowser from './PartBrowser.svelte';
   import Hotbar from './Hotbar.svelte';
-  import { KadPartCatalogTopic } from './catalog/topic';
+  import RadialMenu from './RadialMenu.svelte';
+  import { KadPartCatalogTopic, type KadPartCatalogEntry } from './catalog/topic';
+  import { useKadEditorState, KadEditorStateTopic } from './catalog/editorState.svelte';
+  import { useKadPartCatalog } from './catalog/use-catalog.svelte';
+  import { siblingsOf } from './catalog/siblings';
 
   // DG telemetry client — kept module-scoped so both the hotkey handler
   // and the picker pickup callback share one handle. `getKsp()` must be
   // called during component init for Svelte context to resolve.
   const ksp = getKsp();
+
+  // Subscriptions used by the T-key sibling-swap flow:
+  //   • editorState exposes the currently-held part name (null when
+  //     the player isn't dragging anything in st_place) so E only
+  //     fires when there's something to swap.
+  //   • catalog feeds the sibling resolver — without the catalog, we
+  //     can't compute the leaf-bucket cycle / radial options.
+  const editorState = useKadEditorState();
+  const catalog = useKadPartCatalog();
 
   // ── selection / collapse / fold state ─────────────────────────────────
   let selectedId = $state<PartId | null>('srb_l');
@@ -66,13 +79,13 @@
     );
     closePicker();
   }
-  // Browse-mode pickup: send the `pickPart` op to the C# topic and
-  // close the picker so the player can see/manipulate the part in
-  // their hand. Server silently no-ops if PartLoader doesn't know the
-  // name; we don't surface that to the UI for now.
+  // Browse-mode pickup. Close the picker before dispatching the op so
+  // any tick-after-event work the server kicks off (heldPart update,
+  // editor FSM transition) sees the UI already in its post-close state.
+  // Server silently no-ops if PartLoader doesn't know the name.
   function pickPart(partName: string): void {
-    ksp.send(KadPartCatalogTopic, 'pickPart', partName);
     closePicker();
+    ksp.send(KadPartCatalogTopic, 'pickPart', partName);
   }
   // Hotkey → slot index. Key '1' → 0, '9' → 8, '0' → 9. Returns null
   // for any non-digit so the caller can fall through to other keys.
@@ -82,6 +95,100 @@
     if (code >= 0x31 && code <= 0x39) return code - 0x31; // '1'..'9'
     if (code === 0x30) return 9;                          // '0'
     return null;
+  }
+
+  // ── T-key sibling swap (tap-cycle + hold-radial) ─────────────────────
+  // Two gestures share the T key:
+  //   • TAP   — fires on keyup before the hold timer expires; cycles
+  //             to the next sibling in the leaf bucket.
+  //   • HOLD  — when the timer expires (HOLD_THRESHOLD_MS) the radial
+  //             menu opens at the cursor; release commits whatever
+  //             segment the cursor angle points at.
+  // DG forwards `keydown`/`keyup` for letter keys per the Hud patch,
+  // so we get clean press/release pairs without auto-repeat noise.
+  const HOLD_THRESHOLD_MS = 150;
+  let eHoldTimer: ReturnType<typeof setTimeout> | null = null;
+  let radialOpen = $state(false);
+  let radialCursor = $state({ x: 0, y: 0 });
+  let radialOptions = $state<readonly KadPartCatalogEntry[]>([]);
+  let radialHighlightedName = $state<string | null>(null);
+
+  // Cursor tracking: held in module scope so the moment E goes down
+  // we know where to anchor the radial. Single mousemove listener,
+  // cheap enough not to gate behind state changes.
+  let lastMouseX = 0;
+  let lastMouseY = 0;
+
+  function closeRadial(): void {
+    radialOpen = false;
+    radialOptions = [];
+    radialHighlightedName = null;
+  }
+  // Click-on-tile path. Identical commit behaviour to the E-release
+  // path but lets the user mouse-click a segment if they prefer.
+  function onRadialCommit(name: string): void {
+    const held = editorState.heldPart;
+    if (held && name && name !== held) {
+      ksp.send(KadPartCatalogTopic, 'swapHeldPart', name);
+    }
+    closeRadial();
+  }
+
+  function onTKeyDown(): void {
+    const heldPart = editorState.heldPart;
+    if (heldPart == null) return;     // nothing in hand → T is meaningless
+    if (radialOpen) return;           // already in hold gesture
+    if (eHoldTimer != null) return;   // already pressed (auto-repeat guard)
+    eHoldTimer = setTimeout(() => {
+      eHoldTimer = null;
+      const heldNow = editorState.heldPart;
+      if (heldNow == null) return;
+      const siblings = siblingsOf(catalog.entries, heldNow);
+      // <2 siblings means the held part is the only one in its leaf
+      // bucket — nothing meaningful to swap to. Skip opening rather
+      // than showing a one-tile radial.
+      if (siblings.length < 2) return;
+      radialOptions = siblings;
+      // Dial centres on the viewport, not the cursor — radialCursor
+      // here is just the viewport midpoint, used as the polar-math
+      // anchor inside RadialMenu. Pair this with a server-side cursor
+      // warp so the player's pointer starts exactly at the dial's
+      // origin instead of wherever T was pressed.
+      radialCursor = {
+        x: window.innerWidth / 2,
+        y: window.innerHeight / 2,
+      };
+      radialOpen = true;
+      ksp.send(KadEditorStateTopic, 'warpCursorToCenter');
+    }, HOLD_THRESHOLD_MS);
+  }
+  function onTKeyUp(): void {
+    if (eHoldTimer != null) {
+      // Released before the hold timer → tap. Cycle to the next
+      // sibling in title-sorted order, wrapping at the end.
+      clearTimeout(eHoldTimer);
+      eHoldTimer = null;
+      const heldPart = editorState.heldPart;
+      if (heldPart == null) return;
+      const siblings = siblingsOf(catalog.entries, heldPart);
+      if (siblings.length < 2) return;
+      const idx = siblings.findIndex((s) => s.name === heldPart);
+      const next = siblings[((idx >= 0 ? idx : -1) + 1) % siblings.length];
+      ksp.send(KadPartCatalogTopic, 'swapHeldPart', next.name);
+      return;
+    }
+    if (radialOpen) {
+      // Released while the radial was up → commit highlighted segment.
+      // If the cursor is still in the dead-zone (highlightedName is
+      // null), keep the held part — a "release without selecting" is
+      // a cancel, not a no-op swap.
+      const target = radialHighlightedName;
+      const held = editorState.heldPart;
+      if (target && held && target !== held) {
+        ksp.send(KadPartCatalogTopic, 'swapHeldPart', target);
+      }
+      closeRadial();
+    }
   }
   function cycleHotbar(delta: number): void {
     activeHotbar = (activeHotbar + delta + HOTBAR_COUNT) % HOTBAR_COUNT;
@@ -115,21 +222,6 @@
       .filter((r): r is StackRow => r.kind === 'stack-member')
       .map((r) => r.part.id),
   );
-  const selected = $derived(
-    selectedId ? craft.parts[selectedId] : undefined,
-  );
-  const selectedPrefab = $derived(
-    selected ? getPrefab(selected.typeId) : undefined,
-  );
-  // Find the inboundEdge for the selected part — it's the linked-anchor
-  // row's metadata when the selected part is the anchor of a branch.
-  const selectedInbound = $derived<AttachEdge | null>(
-    rows.find(
-      (r): r is StackRow =>
-        r.kind === 'stack-member' && r.part.id === selectedId && r.linked,
-    )?.inboundEdge ?? null,
-  );
-
   // ── totals (computed off the model, not the rendered rows) ────────────
   const totalParts = $derived(Object.keys(craft.parts).length);
   const totalMass = $derived(
@@ -186,17 +278,20 @@
   });
 
   // Focus the tree list on mount so kb nav works without an extra click.
-  // Also wire the global Part-Browser hotkey (P) — only opens, never
-  // closes; the modal owns Esc + its own close button so the user has
-  // a single mental model for dismissal.
+  // Wire global hotkeys (P = open browser, 1-9/0 = hotbar pickup,
+  // T = sibling swap with tap-cycle / hold-radial) via keydown+keyup.
   //
-  // `keypress`, not `keydown`. Inside KSP the host is CEF, and DG only
-  // forwards a fixed list of non-character keys (Esc, F-keys, arrows,
-  // Tab, Return, Backspace, Delete, Home/End/PgUp/PgDn) as RAWKEYDOWN
-  // events — letter keys come in as `Input.inputString` → CEF CHAR,
-  // which Chromium dispatches as `keypress` (and `input` on editables)
-  // but **not** `keydown`. `keypress` also fires in regular browsers
-  // for character keys, so dev-mode (npm run dev) still works.
+  // We use `keydown`/`keyup` rather than `keypress` because the DG
+  // host now forwards both for letter keys (see Hud's
+  // SampleAndForwardKeyboard — every VK-mapped KeyCode is walked,
+  // not just the navigation/editing list). Unity's GetKeyDown fires
+  // exactly once per physical press with no auto-repeat, so we get
+  // clean tap/hold pairs without the "press fires 30Hz when held"
+  // problem CHAR auto-repeat introduces.
+  //
+  // Also tracks the cursor position globally — the E-hold flow needs
+  // a viewport-coord anchor for the radial without first asking the
+  // user to mousemove inside it.
   onMount(() => {
     treeListEl?.focus({ preventScroll: true });
 
@@ -206,15 +301,34 @@
       if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') return true;
       return target.isContentEditable;
     }
-    function onGlobalKey(e: KeyboardEvent): void {
+    function onMouseMove(e: MouseEvent): void {
+      lastMouseX = e.clientX;
+      lastMouseY = e.clientY;
+    }
+    function onGlobalKeyDown(e: KeyboardEvent): void {
       if (browserOpen) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isEditable(e.target)) return;
+
+      // Esc cancels the radial without committing.
+      if (e.key === 'Escape' && radialOpen) {
+        e.preventDefault();
+        closeRadial();
+        return;
+      }
 
       // Part Browser hotkey (P).
       if (e.key === 'p' || e.key === 'P') {
         e.preventDefault();
         openPickerForBrowse();
+        return;
+      }
+
+      // Sibling swap (E). Tap = cycle, hold = open radial. Cursor
+      // anchor for hold is captured here, on keydown.
+      if (e.key === 't' || e.key === 'T') {
+        e.preventDefault();
+        onTKeyDown();
         return;
       }
 
@@ -229,8 +343,24 @@
         return;
       }
     }
-    window.addEventListener('keypress', onGlobalKey);
-    return () => window.removeEventListener('keypress', onGlobalKey);
+    function onGlobalKeyUp(e: KeyboardEvent): void {
+      // Only E has a meaningful release behaviour (commit / cycle).
+      // Don't short-circuit on browserOpen — if the modal happens to
+      // open mid-press for any reason, we still want to release the
+      // gesture cleanly to avoid a stuck timer.
+      if (e.key === 't' || e.key === 'T') {
+        e.preventDefault();
+        onTKeyUp();
+      }
+    }
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('keydown', onGlobalKeyDown);
+    window.addEventListener('keyup', onGlobalKeyUp);
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('keydown', onGlobalKeyDown);
+      window.removeEventListener('keyup', onGlobalKeyUp);
+    };
   });
 
   // ── part-class schematic glyphs (1px stroke, 14px viewbox) ────────────
@@ -500,62 +630,6 @@
       {/each}
     </aside>
 
-    <!-- ── SELECTION INSPECTOR ───────────────────────────────── -->
-    {#if selected && selectedPrefab}
-      <aside class="win win--inspector" aria-label="Selection">
-        <header class="win__title" data-dock="right">
-          <span class="win__grip" aria-hidden="true">
-            <span></span><span></span><span></span><span></span>
-          </span>
-          <span class="win__name">
-            <span class="win__name-tag win__name-tag--warm">SEL</span>
-            <span class="win__name-text inspector__title-name">{selectedPrefab.displayName}</span>
-          </span>
-          <span class="win__chips">
-            <button type="button" class="win__dock" aria-label="Dock left">
-              <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1"><rect x="0.5" y="0.5" width="9" height="9"/><rect x="0.5" y="0.5" width="3" height="9" fill="currentColor"/></svg>
-            </button>
-            <button type="button" class="win__dock win__dock--on" aria-label="Float">
-              <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1"><rect x="0.5" y="0.5" width="9" height="9"/></svg>
-            </button>
-            <button type="button" class="win__dock" aria-label="Dock right">
-              <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1"><rect x="0.5" y="0.5" width="9" height="9"/><rect x="6.5" y="0.5" width="3" height="9" fill="currentColor"/></svg>
-            </button>
-            <span class="win__sep"></span>
-            <button type="button" class="win__btn" aria-label="Collapse">
-              <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><polyline points="2,3.5 5,6.5 8,3.5"/></svg>
-            </button>
-            <button type="button" class="win__btn" aria-label="Close">
-              <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="7.5" y2="7.5"/><line x1="7.5" y1="2.5" x2="2.5" y2="7.5"/></svg>
-            </button>
-          </span>
-        </header>
-
-        <div class="inspector__id-row">
-          <span class="inspector__id">{selected.id} · {selected.typeId}</span>
-          <span class="inspector__class">{selectedPrefab.cls.toUpperCase()}</span>
-        </div>
-
-        <dl class="inspector__data">
-          <div><dt>mass</dt><dd>{selectedPrefab.mass.toFixed(2)} t</dd></div>
-          <div>
-            <dt>attach</dt>
-            <dd>
-              {#if selectedInbound}
-                <span class="inspector__num">{selectedInbound.childNode}</span>
-                <span class="inspector__sep"> → </span>
-                <span class="inspector__num">{selectedInbound.parentNode}</span>
-              {:else}
-                <span class="inspector__dim">— (stack head)</span>
-              {/if}
-            </dd>
-          </div>
-          <div><dt>origin</dt><dd class="inspector__num">0.000  0.000  0.000</dd></div>
-          <div><dt>euler</dt><dd class="inspector__num">0.0°  0.0°  0.0°</dd></div>
-        </dl>
-      </aside>
-    {/if}
-
     <!-- ── PART BROWSER ──────────────────────────────────────── -->
     <PartBrowser
       open={browserOpen}
@@ -563,6 +637,22 @@
       onSelect={pickerSlotTarget != null ? assignPartToSlot : undefined}
       onPick={pickerSlotTarget == null ? pickPart : undefined}
       assignLabel={hotbarLabel(pickerSlotTarget)}
+    />
+
+    <!-- ── E-HOLD RADIAL ─────────────────────────────────────── -->
+    <!-- Anchored at cursor when the player holds E with a part in
+         hand. Click-on-tile and E-release both commit through
+         swapHeldPart; bind exposes the live highlight so the
+         release path can read it without re-running angle math. -->
+    <RadialMenu
+      open={radialOpen}
+      cursorX={radialCursor.x}
+      cursorY={radialCursor.y}
+      options={radialOptions}
+      currentName={editorState.heldPart ?? ''}
+      onCommit={onRadialCommit}
+      onCancel={closeRadial}
+      bind:highlightedName={radialHighlightedName}
     />
   </div>
 
@@ -722,12 +812,6 @@
     content: ''; position: absolute; left: 0; top: 0; bottom: 0;
     width: 2px; background: var(--accent); opacity: 0.55;
   }
-  .win--inspector {
-    right: 76px; bottom: 14px; width: 300px;
-    clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
-    animation: panel-in-right 360ms cubic-bezier(0.2, 0.7, 0.2, 1) 200ms both;
-  }
-
   .win__title {
     display: flex; align-items: center; gap: 8px;
     height: 22px; padding: 0 6px 0 8px;
@@ -749,7 +833,6 @@
     padding: 1px 5px; border: 1px solid var(--accent-dim);
     border-radius: 2px; line-height: 1;
   }
-  .win__name-tag--warm { color: var(--warm); border-color: var(--warm); background: var(--warm-bg); }
   .win__name-text {
     font-family: 'IBM Plex Sans Condensed', sans-serif; font-weight: 500;
     font-size: 11px; letter-spacing: 0.18em; color: var(--text-1);
@@ -1019,40 +1102,6 @@
   .rail__divider {
     display: block; margin: 4px 12px; height: 0; border-top: 1px solid var(--rule-1);
   }
-
-  /* ── inspector body ──────────────────────────────────────────── */
-  .inspector__title-name {
-    color: var(--warm); letter-spacing: 0.04em; text-transform: none;
-    font-family: 'IBM Plex Sans Condensed', sans-serif; font-size: 12px;
-  }
-  .inspector__id-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 6px 12px; border-bottom: 1px solid var(--rule-1);
-    font-family: 'IBM Plex Mono', monospace;
-    font-size: 10px; color: var(--text-2); letter-spacing: 0.04em;
-  }
-  .inspector__id { color: var(--text-2); }
-  .inspector__class {
-    color: var(--text-3); padding: 1px 5px;
-    border: 1px solid var(--rule-1); border-radius: 2px;
-    font-size: 9px; letter-spacing: 0.16em;
-  }
-  .inspector__data {
-    margin: 0; padding: 10px 12px 12px;
-    display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px 16px;
-  }
-  .inspector__data > div { display: flex; flex-direction: column; gap: 1px; }
-  .inspector__data dt {
-    font-family: 'IBM Plex Mono', monospace; font-size: 9px;
-    letter-spacing: 0.16em; text-transform: uppercase; color: var(--text-3);
-  }
-  .inspector__data dd { margin: 0; font-size: 12px; color: var(--text-1); }
-  .inspector__num {
-    font-family: 'IBM Plex Mono', monospace; font-size: 11px;
-    letter-spacing: 0.04em; color: var(--warm);
-  }
-  .inspector__sep { color: var(--text-3); padding: 0 2px; }
-  .inspector__dim { color: var(--text-3); font-family: 'IBM Plex Mono', monospace; font-size: 11px; }
 
   /* ── ANIMATIONS ──────────────────────────────────────────────── */
   @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }

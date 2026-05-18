@@ -89,6 +89,21 @@
       <HintPath>$(KspStubs)/UnityEngine.ImageConversionModule.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <!-- UnityEngine.Input (mousePosition, etc.) — used by MouseWarp
+         to read the current cursor position when computing the
+         delta-based warp on macOS. -->
+    <Reference Include="UnityEngine.InputLegacyModule">
+      <HintPath>$(KspStubs)/UnityEngine.InputLegacyModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <!-- AudioClip — referenced by KadPartCatalogTopic to null out
+         EditorLogic.deletePartClip across a swap and silence the
+         drop's "delete" SFX that otherwise overlaps with the
+         pickup SFX from OnPartListIconTap. -->
+    <Reference Include="UnityEngine.AudioModule">
+      <HintPath>$(KspStubs)/UnityEngine.AudioModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
     <!-- Harmony 2.x ships with KSPCommunityFixes / many other mods.
          We assume it's already in GameData rather than redistributing it. -->
     <Reference Include="0Harmony">

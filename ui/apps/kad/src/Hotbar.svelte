@@ -164,14 +164,9 @@
     color: var(--text-1);
     font-family: 'IBM Plex Sans Condensed', sans-serif;
     position: relative;
-    display: flex; align-items: flex-end; justify-content: center;
     /* Pointer events only on the inner strip — the surrounding
        transparent area lets clicks fall through to the game stage. */
     pointer-events: none;
-    /* Bottom padding scales so the strip's breathing room from the
-       screen edge tracks its visual size; side padding stays fixed —
-       it's a screen-relative margin, not strip-relative. */
-    padding: 0 24px calc(12px * var(--hb-scale, 1));
     animation: hb-rise 220ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
   }
 
@@ -182,18 +177,29 @@
      2% alpha is invisible to the eye but well above any premul/round
      boundary that could collapse to 0 in the compositor (the earlier
      0.4% value occasionally rounded to alpha byte = 0 and dropped
-     wheel events on slot edges / sub-pixel positions). */
+     wheel events on slot edges / sub-pixel positions).
+
+     Centering: absolute + translateX(-50%) instead of flex + justify-
+     center. Flex breaks when the strip's intrinsic width (1206px)
+     overflows .hb's content box (≤ 100vw − 48px on narrow viewports) —
+     `justify-content: center` flushes overflowing children to the
+     start, so the strip shifted leftward on smaller screens. Absolute
+     positioning sidesteps the flex layout entirely: the scaled visual
+     is always centered on the .hb's horizontal midline, and the
+     fixed 12px bottom inset (scaled with --hb-scale to keep the gap
+     visually proportional to the strip) anchors it to the bottom. */
   .hb__strip {
     pointer-events: auto;
     background: rgba(255, 255, 255, 0.02);
     display: flex; align-items: flex-end; gap: 10px;
-    /* Scale visually rather than via per-property calc(): one transform
-       handles every dimension (slot/chevron/gap/icon/key/clip-path) at
-       once. Layout box stays full-size and gets centered by .hb's flex;
-       the scaled visual fits in any viewport ≥ HB_MIN_SCALE * intrinsic.
-       transform-origin anchors the bottom-center so the strip stays
-       glued to .hb's bottom edge as it shrinks. */
-    transform: scale(var(--hb-scale, 1));
+    position: absolute;
+    left: 50%;
+    bottom: calc(12px * var(--hb-scale, 1));
+    /* One transform: scale the visual and pull it back by half its
+       (unscaled) width so its centre lines up with .hb's centre.
+       Order matters — translate before scale so the scale factor
+       doesn't shrink the translation distance. */
+    transform: translateX(-50%) scale(var(--hb-scale, 1));
     transform-origin: bottom center;
   }
 
