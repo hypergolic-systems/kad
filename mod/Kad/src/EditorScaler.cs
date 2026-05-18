@@ -62,6 +62,39 @@ namespace Kad
         private static readonly FieldInfo SphDistance =
             typeof(SPHCamera).GetField("distance", BindingFlags.Instance | BindingFlags.NonPublic);
 
+        // Head-on default orientation. Stock's `initialHeading` ≈
+        // 1.27 rad (73°) points the camera at the spawn point from a
+        // SW-ish angle so the parts-panel-shaped left margin and the
+        // rocket together look balanced. With the panel gone (KAD's
+        // overlay replaces it) the diagonal pose just makes zoom
+        // feel like it's panning. Head-on (heading = 0, pitch = 0)
+        // points the camera straight down -Z at the rocket; the
+        // player can still right-click-drag to orbit.
+        //
+        // Both the `initial*` and the live `camHdg` / `camPitch`
+        // need writing — the camera's own `IEnumerator Start()` has
+        // already initialised the live fields from the stock initial
+        // values by the time we land, so just changing `initial*`
+        // wouldn't take effect until the next ResetCamera call.
+        //
+        // Note: this fixes the orientation but does NOT eliminate
+        // the lateral-shift-during-zoom phenomenon — see kad#1.
+        private static void ZeroAngles(VABCamera c)
+        {
+            c.initialHeading = 0f;
+            c.initialPitch = 0f;
+            c.camHdg = 0f;
+            c.camPitch = 0f;
+        }
+
+        private static void ZeroAngles(SPHCamera c)
+        {
+            c.initialHeading = 0f;
+            c.initialPitch = 0f;
+            c.camHdg = 0f;
+            c.camPitch = 0f;
+        }
+
         private static void ScaleVab(VABCamera c, float s)
         {
             c.minHeight *= s;
@@ -72,6 +105,7 @@ namespace Kad
             c.initialHeight *= s;
             c.scrollHeight *= s;
             c.camInitialMinDistance *= s;
+            ZeroAngles(c);
             if (VabDistance != null)
             {
                 float d = (float)VabDistance.GetValue(c);
@@ -94,6 +128,7 @@ namespace Kad
             // instead, which we've already scaled above).
             c.maxDisplaceX *= s;
             c.maxDisplaceZ *= s;
+            ZeroAngles(c);
             if (SphDistance != null)
             {
                 float d = (float)SphDistance.GetValue(c);
