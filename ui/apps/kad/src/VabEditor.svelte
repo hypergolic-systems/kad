@@ -27,6 +27,11 @@
   // called during component init for Svelte context to resolve.
   const ksp = getKsp();
 
+  // Temporarily hide the feature-tree window while iterating on the
+  // editor camera / zoom polish so the scene reads through clean.
+  // Flip to true to bring it back.
+  let showFeatureTree = $state(false);
+
   // Subscriptions used by the T-key sibling-swap flow:
   //   • editorState exposes the currently-held part name (null when
   //     the player isn't dragging anything in st_place) so E only
@@ -467,6 +472,13 @@
     </div>
 
     <!-- ── FEATURE TREE ────────────────────────────────────────── -->
+    <!-- Temporarily hidden while iterating on the editor camera /
+         zoom polish so the scene reads through clean. Flip
+         `showFeatureTree` at the top of <script> to bring it back.
+         A `$state(false)` gate rather than literal `{#if false}` so
+         svelte-check still narrows the discriminated-union types
+         inside the section (Row vs StackRow vs GroupHeaderRow). -->
+    {#if showFeatureTree}
     <section class="win win--tree" aria-label="Feature tree">
       <header class="win__title" data-dock="left">
         <span class="win__grip" aria-hidden="true">
@@ -610,6 +622,7 @@
         <span>click to select</span>
       </footer>
     </section>
+    {/if}
 
     <!-- ── TOOL RAIL ─────────────────────────────────────────── -->
     <aside class="rail" aria-label="Tools">

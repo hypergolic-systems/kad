@@ -135,63 +135,47 @@ namespace Kad
                 // Recentre the editor camera. Two layers of stock
                 // shift to undo:
                 //
-                //   1. `Camera.rect` — stock sets a left-margin into
-                //      the prefab so the camera viewport occupies
-                //      only the right portion of the screen, leaving
-                //      a strip for the parts panel. Reset to full
+                //   1. `Camera.rect` — the prefab leaves a left-
+                //      margin so the camera viewport occupies only
+                //      the right portion of the screen, making room
+                //      for the stock parts panel. Reset to full
                 //      screen.
                 //
-                //   2. `CameraOffCenter` MonoBehaviour — stock also
-                //      attaches an off-axis projection driver that,
-                //      every LateUpdate, overwrites the camera's
-                //      `projectionMatrix` with a horizontally-shifted
-                //      one (M[0][2] ≈ -0.13). This stacks on top of
-                //      the rect shift and is the dominant cause of
-                //      the rocket appearing right-of-centre. Just
-                //      setting `rect` doesn't help — the off-axis
-                //      driver re-applies the shift on the next frame.
-                //      Destroy both `EditorCameraOffset` (which
-                //      `[RequireComponent]`s CameraOffCenter, so kill
-                //      it first) and `CameraOffCenter`, then reset
-                //      the projection so the auto-computed centred
-                //      matrix takes over.
+                //   2. `CameraOffCenter` MonoBehaviour + its
+                //      `EditorCameraOffset` driver — together they
+                //      rewrite `projectionMatrix` every LateUpdate
+                //      with a horizontally-shifted off-axis matrix
+                //      (M[0][2] ≈ -0.13). That's the dominant cause
+                //      of the rocket appearing right-of-centre, and
+                //      the off-axis projection also produces a
+                //      parallax-while-zooming feel since content not
+                //      on the view axis projects to a distance-
+                //      dependent screen position.
+                //
+                // `DestroyImmediate` rather than `Destroy` because
+                // `Destroy` is queued to end-of-frame: both stock
+                // MonoBehaviours stay alive through the rest of the
+                // current Update / LateUpdate pass and re-apply the
+                // shift one last time, leaving Unity's projection
+                // override locked to the shifted matrix forever
+                // (no component left to clear it next frame).
+                // `DestroyImmediate` removes them synchronously, so
+                // `ResetProjectionMatrix` lands on a camera that has
+                // nothing left to override its auto-computed matrix.
+                // Order matters — `EditorCameraOffset` has
+                // `[RequireComponent(typeof(CameraOffCenter))]`, so
+                // remove the dependent first.
                 if (el.editorCamera != null)
                 {
                     el.editorCamera.rect = new Rect(0f, 0f, 1f, 1f);
 
-                    // EditorCameraOffset rewrites CameraOffCenter.x to
-                    // SidebarPixelWidth/Screen.width every Update.
-                    // Destroy it first — it's `[RequireComponent]`-bound
-                    // to CameraOffCenter, but at runtime that only
-                    // matters in the editor inspector; runtime Destroy
-                    // succeeds either way.
                     EditorCameraOffset offsetDriver =
                         el.editorCamera.GetComponent<EditorCameraOffset>();
-                    if (offsetDriver != null) Destroy(offsetDriver);
+                    if (offsetDriver != null) DestroyImmediate(offsetDriver);
 
-                    // Zero the shift *before* Destroy. Destroy is queued
-                    // to end-of-frame, so CameraOffCenter.LateUpdate may
-                    // still fire once more this frame; with x/y zero it
-                    // writes a centred projection matrix that we keep
-                    // forever (no component left to re-shift it). Then
-                    // ResetProjectionMatrix clears the override flag —
-                    // belt-and-braces for the case where Unity recomputes
-                    // before LateUpdate gets a chance to set it.
-                    //
-                    // Without this zeroing, the destroy-then-reset
-                    // sequence loses a race: LateUpdate fires after our
-                    // ResetProjectionMatrix and locks the stale shifted
-                    // matrix in for the rest of the session — which
-                    // causes a parallax-during-zoom because the projection
-                    // is off-axis even after the component is gone.
                     CameraOffCenter offCenter =
                         el.editorCamera.GetComponent<CameraOffCenter>();
-                    if (offCenter != null)
-                    {
-                        offCenter.x = 0f;
-                        offCenter.y = 0f;
-                        Destroy(offCenter);
-                    }
+                    if (offCenter != null) DestroyImmediate(offCenter);
 
                     el.editorCamera.ResetProjectionMatrix();
                 }
