@@ -143,8 +143,18 @@
      standalone boxes laid over whatever's behind them (game world,
      other panels). `--hb-h` is the row reserved in VabEditor's grid;
      the inner content sits along the bottom of that row with a little
-     breathing room. */
-  :global(:root) { --hb-h: 122px; }
+     breathing room.
+
+     Responsive scale (pure CSS — no JS resize handler). The bar's
+     intrinsic content width (28 + 10 + 104×10 + 10×9 + 10 + 28 = 1206
+     strip + 2×24 .hb side padding = 1254px) is the cap; below
+     ~1314vw it shrinks linearly, floored at 0.5 so it stays legible.
+     The `length / length = number` trick gives clamp a unitless
+     middle value so it can drive `transform: scale()` and `calc(*)`. */
+  :global(:root) {
+    --hb-scale: clamp(0.5, calc((100vw - 60px) / 1254px), 1);
+    --hb-h: calc(122px * var(--hb-scale));
+  }
 
   .hb {
     height: var(--hb-h);
@@ -158,7 +168,10 @@
     /* Pointer events only on the inner strip — the surrounding
        transparent area lets clicks fall through to the game stage. */
     pointer-events: none;
-    padding: 0 24px 12px;
+    /* Bottom padding scales so the strip's breathing room from the
+       screen edge tracks its visual size; side padding stays fixed —
+       it's a screen-relative margin, not strip-relative. */
+    padding: 0 24px calc(12px * var(--hb-scale, 1));
     animation: hb-rise 220ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
   }
 
@@ -174,6 +187,14 @@
     pointer-events: auto;
     background: rgba(255, 255, 255, 0.02);
     display: flex; align-items: flex-end; gap: 10px;
+    /* Scale visually rather than via per-property calc(): one transform
+       handles every dimension (slot/chevron/gap/icon/key/clip-path) at
+       once. Layout box stays full-size and gets centered by .hb's flex;
+       the scaled visual fits in any viewport ≥ HB_MIN_SCALE * intrinsic.
+       transform-origin anchors the bottom-center so the strip stays
+       glued to .hb's bottom edge as it shrinks. */
+    transform: scale(var(--hb-scale, 1));
+    transform-origin: bottom center;
   }
 
   .hb__slots {

@@ -8,6 +8,7 @@
   // symmetry-fold toggle, scroll-to-selected).
 
   import { onMount } from 'svelte';
+  import { getKsp } from '@dragonglass/telemetry/svelte';
   import type { AttachEdge, PartClass, PartId } from './model/craft';
   import type { Row, StackRow } from './model/tree';
   import { buildTree } from './model/tree';
@@ -15,6 +16,12 @@
   import { mockCraft } from './model/mockCrafts';
   import PartBrowser from './PartBrowser.svelte';
   import Hotbar from './Hotbar.svelte';
+  import { KadPartCatalogTopic } from './catalog/topic';
+
+  // DG telemetry client — kept module-scoped so both the hotkey handler
+  // and the picker pickup callback share one handle. `getKsp()` must be
+  // called during component init for Svelte context to resolve.
+  const ksp = getKsp();
 
   // ── selection / collapse / fold state ─────────────────────────────────
   let selectedId = $state<PartId | null>('srb_l');
@@ -58,6 +65,23 @@
       i === page ? h.map((p, j) => (j === slot ? partName : p)) : h,
     );
     closePicker();
+  }
+  // Browse-mode pickup: send the `pickPart` op to the C# topic and
+  // close the picker so the player can see/manipulate the part in
+  // their hand. Server silently no-ops if PartLoader doesn't know the
+  // name; we don't surface that to the UI for now.
+  function pickPart(partName: string): void {
+    ksp.send(KadPartCatalogTopic, 'pickPart', partName);
+    closePicker();
+  }
+  // Hotkey → slot index. Key '1' → 0, '9' → 8, '0' → 9. Returns null
+  // for any non-digit so the caller can fall through to other keys.
+  function digitKeyToSlot(key: string): number | null {
+    if (key.length !== 1) return null;
+    const code = key.charCodeAt(0);
+    if (code >= 0x31 && code <= 0x39) return code - 0x31; // '1'..'9'
+    if (code === 0x30) return 9;                          // '0'
+    return null;
   }
   function cycleHotbar(delta: number): void {
     activeHotbar = (activeHotbar + delta + HOTBAR_COUNT) % HOTBAR_COUNT;
@@ -185,10 +209,25 @@
     function onGlobalKey(e: KeyboardEvent): void {
       if (browserOpen) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.key !== 'p' && e.key !== 'P') return;
       if (isEditable(e.target)) return;
-      e.preventDefault();
-      openPickerForBrowse();
+
+      // Part Browser hotkey (P).
+      if (e.key === 'p' || e.key === 'P') {
+        e.preventDefault();
+        openPickerForBrowse();
+        return;
+      }
+
+      // Hotbar pickup (1-9, 0). Empty slots no-op silently — pressing a
+      // digit reaches for "the part bound there"; with nothing bound,
+      // nothing to spawn.
+      const slotIdx = digitKeyToSlot(e.key);
+      if (slotIdx !== null) {
+        e.preventDefault();
+        const partName = currentSlots[slotIdx];
+        if (partName) ksp.send(KadPartCatalogTopic, 'pickPart', partName);
+        return;
+      }
     }
     window.addEventListener('keypress', onGlobalKey);
     return () => window.removeEventListener('keypress', onGlobalKey);
@@ -522,6 +561,7 @@
       open={browserOpen}
       onClose={closePicker}
       onSelect={pickerSlotTarget != null ? assignPartToSlot : undefined}
+      onPick={pickerSlotTarget == null ? pickPart : undefined}
       assignLabel={hotbarLabel(pickerSlotTarget)}
     />
   </div>

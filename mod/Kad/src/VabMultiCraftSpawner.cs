@@ -40,9 +40,12 @@ namespace Kad
 
         private void OnToolbarReady()
         {
-            CraftStage.Load(ArianePath, new Vector3(-Spacing / 2f, 0f, 0f));
-            CraftStage.Load(ArianePath, new Vector3( Spacing / 2f, 0f, 0f));
-            Debug.Log($"[KAD] spawned {CraftStage.All.Count} stages");
+            // Disabled while we wire actual part picking — the empty VAB
+            // lets the first hotkey/picker pickup become the new root via
+            // stock's OnPodSpawn. Re-enable by uncommenting:
+            // CraftStage.Load(ArianePath, new Vector3(-Spacing / 2f, 0f, 0f));
+            // CraftStage.Load(ArianePath, new Vector3( Spacing / 2f, 0f, 0f));
+            // Debug.Log($"[KAD] spawned {CraftStage.All.Count} stages");
         }
     }
 }

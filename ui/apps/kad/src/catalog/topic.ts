@@ -62,4 +62,15 @@ export interface KadPartCatalogEntry {
 
 export type KadPartCatalogWire = readonly unknown[];
 
-export const KadPartCatalogTopic = topic<KadPartCatalogWire>('kadPartCatalog');
+/** Ops the UI can dispatch on this topic via `client.send(...)`. The C#
+ *  side handles them in `KadPartCatalogTopic.HandleOp`. */
+export interface KadPartCatalogOps {
+  /** Spawn the named part into the player's hand in the editor.
+   *  Silently ignored server-side if PartLoader doesn't know the name
+   *  or if no editor is live; auto-drops a currently-held part first
+   *  via stock's OnPartListBackgroundTap. */
+  pickPart(partName: string): void;
+}
+
+export const KadPartCatalogTopic =
+  topic<KadPartCatalogWire, KadPartCatalogOps>('kadPartCatalog');

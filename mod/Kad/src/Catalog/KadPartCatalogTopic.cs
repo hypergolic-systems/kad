@@ -63,6 +63,58 @@ public sealed class KadPartCatalogTopic : Topic {
     MarkDirty();
   }
 
+  // Editor ops routed through this topic. The catalog is the natural
+  // home for part-keyed actions; if the op surface grows past a handful
+  // we'll split into a dedicated kadEditor topic.
+  //
+  //   pickPart [partName: string]
+  //     Spawn the named part into the player's hand. Delegates to stock's
+  //     EditorLogic.OnPartListIconTap, which transparently handles the
+  //     "ship is empty → first part becomes root" case via OnPodSpawn,
+  //     drops a currently-held part if FSM is in st_place, and otherwise
+  //     calls SpawnPart and transitions to st_place.
+  public override void HandleOp(string op, List<object> args) {
+    switch (op) {
+      case "pickPart":
+        HandlePickPart(args);
+        break;
+      default:
+        base.HandleOp(op, args);
+        break;
+    }
+  }
+
+  private static void HandlePickPart(List<object> args) {
+    if (args == null || args.Count < 1) {
+      Debug.LogWarning("[KAD] pickPart: missing partName arg");
+      return;
+    }
+    string partName = args[0] as string;
+    if (string.IsNullOrEmpty(partName)) {
+      Debug.LogWarning("[KAD] pickPart: partName must be a non-empty string");
+      return;
+    }
+    AvailablePart ap = PartLoader.getPartInfoByName(partName);
+    if (ap == null) {
+      Debug.LogWarning("[KAD] pickPart: no part '" + partName + "' in PartLoader");
+      return;
+    }
+    EditorLogic editor = EditorLogic.fetch;
+    if (editor == null) {
+      Debug.LogWarning("[KAD] pickPart: EditorLogic.fetch is null (not in editor?)");
+      return;
+    }
+    // Stock's OnPartListIconTap drops a currently-held part but does NOT
+    // spawn the new one — the user has to press the icon a second time
+    // to actually swap. We want a single press to drop+spawn. Call
+    // OnPartListBackgroundTap first (no-op outside st_place), which
+    // synchronously fires on_partDeleted and transitions the FSM back
+    // to st_idle; the subsequent OnPartListIconTap then sees a clean
+    // state and spawns through SpawnPart / OnPodSpawn as usual.
+    editor.OnPartListBackgroundTap();
+    editor.OnPartListIconTap(ap);
+  }
+
   public override void WriteData(StringBuilder sb) {
     sb.Append('[');
     List<AvailablePart> parts = PartLoader.LoadedPartsList;

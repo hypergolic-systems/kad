@@ -62,9 +62,25 @@ namespace Kad
 
         private void OnToolbarReady()
         {
+            // EditorPanels is a Component attached to the SAME GameObject
+            // as EditorLogic — verified via GetInstanceID() at runtime.
+            // SetActive(false) on the shared GameObject also deactivates
+            // EditorLogic, which freezes Unity's Update pump for the
+            // editor: fsm.UpdateFSM never ticks, st_place.OnUpdate
+            // doesn't run, the held part doesn't follow the cursor, no
+            // checkAttach, no highlightSelected/SetOpacity, no click
+            // sampling — every editor interaction silently dies. Disable
+            // each panel sub-transition individually instead.
             if (EditorPanels.Instance != null)
             {
-                EditorPanels.Instance.gameObject.SetActive(false);
+                EditorPanels ep = EditorPanels.Instance;
+                if (ep.partsEditor != null) ep.partsEditor.gameObject.SetActive(false);
+                if (ep.actions != null) ep.actions.gameObject.SetActive(false);
+                if (ep.crew != null) ep.crew.gameObject.SetActive(false);
+                if (ep.cargo != null) ep.cargo.gameObject.SetActive(false);
+                if (ep.partsEditorModes != null) ep.partsEditorModes.gameObject.SetActive(false);
+                if (ep.partcategorizerModes != null) ep.partcategorizerModes.gameObject.SetActive(false);
+                if (ep.searchField != null) ep.searchField.gameObject.SetActive(false);
             }
             if (EditorPartList.Instance != null)
             {

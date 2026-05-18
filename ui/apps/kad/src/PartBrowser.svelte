@@ -16,18 +16,22 @@
   interface Props {
     open: boolean;
     onClose: () => void;
-    /** When present, the footer button switches from a disabled
-     *  "↵ place part" stub to an active "↵ select" that calls this
-     *  with the currently-selected part name. Used by the hotbar to
-     *  assign the picked part to a slot. The caller is responsible
-     *  for also closing the picker (typical: assign + onClose). */
+    /** Assign-mode callback. When present, the footer button reads
+     *  "↵ select" and calls this with the selected part name — used by
+     *  the hotbar to bind the picked part to a slot. The caller is
+     *  responsible for also closing the picker. Takes precedence over
+     *  `onPick` when both are supplied. */
     onSelect?: (partName: string) => void;
+    /** Browse-mode callback. When present (and `onSelect` is not), the
+     *  footer button reads "↵ place part" and calls this with the
+     *  selected part name — the typical pickup flow when the modal was
+     *  opened with the global P hotkey. Caller closes the picker. */
+    onPick?: (partName: string) => void;
     /** Optional label shown in the header chrome when the picker is
-     *  in assign mode — e.g. "→ SLOT 3". Purely cosmetic; the actual
-     *  routing happens in `onSelect`. */
+     *  in assign mode — e.g. "→ SLOT 3". Purely cosmetic. */
     assignLabel?: string;
   }
-  let { open, onClose, onSelect, assignLabel }: Props = $props();
+  let { open, onClose, onSelect, onPick, assignLabel }: Props = $props();
 
   const catalog = useKadPartCatalog();
 
@@ -89,11 +93,12 @@
     selectedPartName = p.name;
   }
   // Double-click commits the selection — equivalent to clicking the
-  // SELECT button. Only meaningful in assign mode (onSelect provided);
-  // browse mode has no commit action so dbl-click is a no-op.
+  // footer button. In assign mode that's `onSelect` (bind to a slot);
+  // in browse mode it's `onPick` (spawn into the player's hand).
   function confirmPart(p: KadPartCatalogEntry): void {
     selectedPartName = p.name;
-    onSelect?.(p.name);
+    if (onSelect) onSelect(p.name);
+    else if (onPick) onPick(p.name);
   }
 
   function toggleMajor(catName: string, majName: string): void {
@@ -435,10 +440,11 @@
 
           <!-- Two footer modes:
                  • assign mode (onSelect provided, e.g. hotbar slot):
-                   button reads "SELECT" and writes the part to the
+                   button reads "SELECT" and binds the part to the
                    caller's destination.
-                 • browse mode (no callback): button stays disabled —
-                   actual pickup wiring lands in a later milestone. -->
+                 • browse mode (onPick provided): button reads
+                   "PLACE PART" and spawns the part into the player's
+                   hand via the pickPart op. -->
           <div class="pb__insp-foot">
             {#if onSelect}
               <button
@@ -448,8 +454,16 @@
               >
                 ↵ select{assignLabel ? ` → ${assignLabel}` : ''}
               </button>
+            {:else if onPick}
+              <button
+                type="button"
+                class="pb__place"
+                onclick={() => onPick?.(p.name)}
+              >
+                ↵ place part
+              </button>
             {:else}
-              <button type="button" class="pb__place" disabled title="pickup wiring lands next iteration">
+              <button type="button" class="pb__place" disabled>
                 ↵ place part
               </button>
             {/if}
