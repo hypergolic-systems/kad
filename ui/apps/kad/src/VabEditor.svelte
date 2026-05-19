@@ -17,6 +17,7 @@
   import PartBrowser from './PartBrowser.svelte';
   import Hotbar from './Hotbar.svelte';
   import RadialMenu from './RadialMenu.svelte';
+  import CommandPalette from './CommandPalette.svelte';
   import { KadPartCatalogTopic, type KadPartCatalogEntry } from './catalog/topic';
   import { useKadEditorState, KadEditorStateTopic } from './catalog/editorState.svelte';
   import { useKadPartCatalog } from './catalog/use-catalog.svelte';
@@ -69,6 +70,13 @@
   // gesture. Cleared on picker close so a stale value can't leak
   // into the next open.
   let hoveredPickerPart = $state<string | null>(null);
+
+  // Command palette modal. Opens via `/`. Exclusive with the part
+  // browser (P) and the T-hold radial — only one keyboard-driven modal
+  // is interactive at a time. The palette owns its own input focus and
+  // window-level Esc fallback, so VabEditor's global handler just
+  // returns early while it's open (mirrors how `browserOpen` gates).
+  let paletteOpen = $state(false);
 
   function openPickerForBrowse(): void {
     pickerSlotTarget = null;
@@ -454,6 +462,12 @@
         }
         return;
       }
+      // The command palette owns the keyboard while open: its input
+      // handles arrows / Enter / digits, and a window-level Esc
+      // fallback covers the focus-drift case. Returning here keeps
+      // VabEditor's globals (P, T, 1-0) dormant so a focus-drifted
+      // press can't fire a second modal on top of the palette.
+      if (paletteOpen) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isEditable(e.target)) return;
 
@@ -461,6 +475,14 @@
       if (e.key === 'Escape' && radialOpen) {
         e.preventDefault();
         closeRadial();
+        return;
+      }
+
+      // Command palette (/). Exclusive with the part browser and the
+      // T-hold radial — only one keyboard modal up at a time.
+      if (e.key === '/') {
+        e.preventDefault();
+        if (!browserOpen && !radialOpen) paletteOpen = true;
         return;
       }
 
@@ -810,6 +832,19 @@
       onCommit={onRadialCommit}
       onCancel={closeRadial}
       bind:highlightedName={radialHighlightedName}
+    />
+
+    <!-- ── COMMAND PALETTE ───────────────────────────────────── -->
+    <!-- Center-screen quick-search. Opens with `/`. Enter picks the
+         part into hand; 1-0 binds to that hotbar slot. The palette
+         closes itself before invoking the callback, so the editor sees
+         an already-dismissed palette by the time pickPart/bindSlot
+         runs. -->
+    <CommandPalette
+      open={paletteOpen}
+      onClose={() => (paletteOpen = false)}
+      onPick={pickPart}
+      onBindSlot={bindSlot}
     />
   </div>
 
