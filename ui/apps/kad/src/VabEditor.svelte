@@ -62,6 +62,13 @@
   );
   let activeHotbar = $state(0);
   const currentSlots = $derived(hotbars[activeHotbar] ?? []);
+  // Name of the part card the cursor is currently over inside the
+  // picker, or null. Used by the 1-0 hotkey path while the picker is
+  // open: pressing a digit binds the hovered card to that hotbar
+  // slot without going through the picker's footer button or a drag
+  // gesture. Cleared on picker close so a stale value can't leak
+  // into the next open.
+  let hoveredPickerPart = $state<string | null>(null);
 
   function openPickerForBrowse(): void {
     pickerSlotTarget = null;
@@ -74,6 +81,7 @@
   function closePicker(): void {
     browserOpen = false;
     pickerSlotTarget = null;
+    hoveredPickerPart = null;
   }
   // Write `partName` into slot `i` on the active hotbar page. Used by
   // both the picker assignment flow and the "drop held part on slot"
@@ -427,7 +435,25 @@
       lastMouseY = e.clientY;
     }
     function onGlobalKeyDown(e: KeyboardEvent): void {
-      if (browserOpen) return;
+      // Picker-open hotkeys. While the part browser is modal, 1-0
+      // binds the hovered card to that hotbar slot — a keyboard
+      // shortcut for the drag-from-picker gesture. The editable-
+      // target gate is load-bearing: the picker's search input
+      // autofocuses on open, and we want digits typed there to
+      // reach the search field untouched. The bind only fires when
+      // focus has explicitly left the input (clicked elsewhere) AND
+      // a card is hovered — "explicit hover-with-no-focus" gesture.
+      // All other globals stay dormant — the picker owns Esc, etc.
+      if (browserOpen) {
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        if (isEditable(e.target)) return;
+        const slot = digitKeyToSlot(e.key);
+        if (slot !== null && hoveredPickerPart != null) {
+          e.preventDefault();
+          bindSlot(slot, hoveredPickerPart);
+        }
+        return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isEditable(e.target)) return;
 
@@ -767,6 +793,7 @@
       onPick={pickerSlotTarget == null ? pickPart : undefined}
       assignLabel={hotbarLabel(pickerSlotTarget)}
       onCardPointerDown={onPartCardPointerDown}
+      onHoverPart={(name) => { hoveredPickerPart = name; }}
     />
 
     <!-- ── E-HOLD RADIAL ─────────────────────────────────────── -->

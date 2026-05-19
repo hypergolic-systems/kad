@@ -36,8 +36,13 @@
      *  detection (it owns the hotbar element and the ghost overlay);
      *  the browser just kicks off the gesture from inside the modal. */
     onCardPointerDown?: (part: KadPartCatalogEntry, e: PointerEvent) => void;
+    /** Hover-tracking bridge. Fires with the hovered part's `name` on
+     *  pointerenter, `null` on pointerleave. The parent uses this to
+     *  bind 1-0 hotkeys to "send the currently-hovered card to that
+     *  hotbar slot" while the picker is modal. */
+    onHoverPart?: (partName: string | null) => void;
   }
-  let { open, onClose, onSelect, onPick, assignLabel, onCardPointerDown }: Props = $props();
+  let { open, onClose, onSelect, onPick, assignLabel, onCardPointerDown, onHoverPart }: Props = $props();
 
   const catalog = useKadPartCatalog();
 
@@ -384,6 +389,8 @@
                           onpointerdown={onCardPointerDown ? (e) => {
                             if (e.button === 0) onCardPointerDown(p, e);
                           } : undefined}
+                          onpointerenter={onHoverPart ? () => onHoverPart(p.name) : undefined}
+                          onpointerleave={onHoverPart ? () => onHoverPart(null) : undefined}
                         >
                           <span class="pb__card-title" title={p.title}>{p.title}</span>
                           <span class="pb__card-icon">
