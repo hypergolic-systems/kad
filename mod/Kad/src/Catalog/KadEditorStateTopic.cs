@@ -31,11 +31,23 @@ public sealed class KadEditorStateTopic : Topic {
   //     by the UI when the radial swap menu opens, so the dial's
   //     angle-from-centre math matches the player's actual pointer
   //     position. P/Invoke into CoreGraphics (macOS) / user32
-  //     (Windows); silent no-op elsewhere.
+  //     (Windows); silent no-op elsewhere. Snapshots the pre-warp
+  //     position so a subsequent restoreCursorPosition can land the
+  //     player back where they started.
+  //
+  //   restoreCursorPosition []
+  //     Warp the OS cursor back to wherever it was when
+  //     warpCursorToCenter was last called. UI fires this when the
+  //     radial menu closes — players don't want their cursor stranded
+  //     in the middle of the screen after a tap-or-cancel gesture.
+  //     Silent no-op if no warp has happened yet.
   public override void HandleOp(string op, List<object> args) {
     switch (op) {
       case "warpCursorToCenter":
         MouseWarp.WarpToScreenCenter();
+        break;
+      case "restoreCursorPosition":
+        MouseWarp.WarpToSavedPosition();
         break;
       default:
         base.HandleOp(op, args);

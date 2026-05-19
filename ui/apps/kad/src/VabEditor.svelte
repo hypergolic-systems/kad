@@ -75,14 +75,105 @@
     browserOpen = false;
     pickerSlotTarget = null;
   }
-  function assignPartToSlot(partName: string): void {
-    if (pickerSlotTarget == null) return;
-    const slot = pickerSlotTarget;
+  // Write `partName` into slot `i` on the active hotbar page. Used by
+  // both the picker assignment flow and the "drop held part on slot"
+  // gesture — the latter binds directly without going through the
+  // picker. Replaces an existing binding silently; the hotbar is a
+  // single-slot view, not an ordered queue.
+  function bindSlot(slot: number, partName: string): void {
     const page = activeHotbar;
     hotbars = hotbars.map((h, i) =>
       i === page ? h.map((p, j) => (j === slot ? partName : p)) : h,
     );
+  }
+  function assignPartToSlot(partName: string): void {
+    if (pickerSlotTarget == null) return;
+    bindSlot(pickerSlotTarget, partName);
     closePicker();
+  }
+
+  // ── drag-from-picker → hotbar slot ────────────────────────────────────
+  // The part browser is modal but the hotbar paints on top of it
+  // (z-index gate, see Hotbar.svelte), so a single drag gesture can
+  // start on a picker card and end on a slot. The picker reports the
+  // pointerdown on a card; from there we own move + up tracking at
+  // the document level, render a cursor-following ghost, and resolve
+  // the slot under the cursor via the pointermove's actual event
+  // target (`e.target` — the deepest element the cursor is over),
+  // walked up to a `data-hotbar-slot` data attribute on each slot
+  // button. Threshold-gated so a plain click still selects (the
+  // card's onclick fires normally on a no-move release).
+  //
+  // Deliberately *not* using `preventDefault` or `setPointerCapture`
+  // here — both were tried earlier and broke the gesture in CEF
+  // (`setPointerCapture` on a <button> + `preventDefault` on
+  // pointerdown stopped pointermove from flowing at all). The
+  // simplest possible flow — bare pointerdown → doc listeners →
+  // pointerup — has the fewest places to misbehave. `e.target` on
+  // the doc-level pointermove handler is whatever the cursor is on,
+  // since no capture is set; that's exactly what we want for drop
+  // detection.
+  const CARD_DRAG_THRESHOLD_PX = 4;
+  interface CardDrag {
+    part: KadPartCatalogEntry;
+    startX: number;
+    startY: number;
+    x: number;
+    y: number;
+    active: boolean;
+    targetSlot: number | null;
+  }
+  let cardDrag = $state<CardDrag | null>(null);
+  const cardDragTargetSlot = $derived(
+    cardDrag?.active ? cardDrag.targetSlot : null,
+  );
+
+  function onPartCardPointerDown(part: KadPartCatalogEntry, e: PointerEvent): void {
+    cardDrag = {
+      part,
+      startX: e.clientX,
+      startY: e.clientY,
+      x: e.clientX,
+      y: e.clientY,
+      active: false,
+      targetSlot: null,
+    };
+    document.addEventListener('pointermove', onCardPointerMove);
+    document.addEventListener('pointerup', onCardPointerUp);
+    document.addEventListener('pointercancel', onCardPointerUp);
+  }
+  function onCardPointerMove(e: PointerEvent): void {
+    if (cardDrag == null) return;
+    const dx = e.clientX - cardDrag.startX;
+    const dy = e.clientY - cardDrag.startY;
+    if (!cardDrag.active) {
+      if (dx * dx + dy * dy < CARD_DRAG_THRESHOLD_PX * CARD_DRAG_THRESHOLD_PX) return;
+      cardDrag.active = true;
+    }
+    cardDrag.x = e.clientX;
+    cardDrag.y = e.clientY;
+    // No pointer capture set, so `e.target` on the doc-level
+    // pointermove is the actual element under the cursor (not the
+    // source button). Walk up its ancestor chain to find the slot
+    // marker — when the cursor is genuinely on a slot, that walk
+    // reaches the button with `data-hotbar-slot`. Anywhere else
+    // (picker chrome, modal body, game scene) the walk returns null
+    // and the drop cancels on pointerup.
+    const target = e.target as Element | null;
+    const slotEl = target?.closest('[data-hotbar-slot]') ?? null;
+    cardDrag.targetSlot = slotEl
+      ? Number(slotEl.getAttribute('data-hotbar-slot'))
+      : null;
+  }
+  function onCardPointerUp(_e: PointerEvent): void {
+    document.removeEventListener('pointermove', onCardPointerMove);
+    document.removeEventListener('pointerup', onCardPointerUp);
+    document.removeEventListener('pointercancel', onCardPointerUp);
+    const drag = cardDrag;
+    cardDrag = null;
+    if (drag && drag.active && drag.targetSlot != null) {
+      bindSlot(drag.targetSlot, drag.part.name);
+    }
   }
   // Browse-mode pickup. Close the picker before dispatching the op so
   // any tick-after-event work the server kicks off (heldPart update,
@@ -128,6 +219,12 @@
     radialOpen = false;
     radialOptions = [];
     radialHighlightedName = null;
+    // Pair with the open-side warpCursorToCenter — return the OS
+    // cursor to where the player had it before T-hold opened the
+    // dial, so a tap-or-cancel doesn't strand them in the middle of
+    // the screen. Server-side this is a no-op if no warp happened
+    // (e.g. a tap that never made it to the hold timer).
+    ksp.send(KadEditorStateTopic, 'restoreCursorPosition');
   }
   // Click-on-tile path. Identical commit behaviour to the E-release
   // path but lets the user mouse-click a segment if they prefer.
@@ -198,15 +295,34 @@
   function cycleHotbar(delta: number): void {
     activeHotbar = (activeHotbar + delta + HOTBAR_COUNT) % HOTBAR_COUNT;
   }
-  // Single click on an empty slot opens the picker — the slot has no
-  // part to spawn, so the click is unambiguous. Filled-slot single
-  // clicks are reserved for the future "spawn this part" gesture and
-  // no-op today. The "edit a filled slot" gesture is double click
-  // (shift-click would be more natural, but DG doesn't forward
-  // KeyboardEvent modifier flags on mouse events through CEF).
+  // Click priority on a hotbar slot:
+  //   1. If the player is currently holding a part, the click captures
+  //      that part's name into the slot and drops the held instance.
+  //      This is the "drag onto the hotbar" gesture — single-click
+  //      because DG doesn't carry HTML5 drag-and-drop through CEF,
+  //      so a release-style drop has to be modelled as a separate
+  //      click after pickup.
+  //   2. Otherwise, if the slot is filled, single-click spawns that
+  //      part into the player's hand (same surface as the digit
+  //      hotkeys).
+  //   3. Otherwise (empty slot, nothing held), open the picker so the
+  //      player can choose what to bind.
+  // Double-click always opens the picker for re-assignment, regardless
+  // of slot state — shift-click would be more natural, but DG doesn't
+  // forward KeyboardEvent modifier flags on mouse events through CEF.
   function onHotbarSlotClick(i: number, _e: MouseEvent): void {
-    const filled = currentSlots[i] != null;
-    if (!filled) openPickerForSlot(i);
+    const heldPart = editorState.heldPart;
+    if (heldPart != null) {
+      bindSlot(i, heldPart);
+      ksp.send(KadPartCatalogTopic, 'dropHeldPart');
+      return;
+    }
+    const partName = currentSlots[i];
+    if (partName == null) {
+      openPickerForSlot(i);
+      return;
+    }
+    ksp.send(KadPartCatalogTopic, 'pickPart', partName);
   }
   function onHotbarSlotDoubleClick(i: number, _e: MouseEvent): void {
     openPickerForSlot(i);
@@ -650,6 +766,7 @@
       onSelect={pickerSlotTarget != null ? assignPartToSlot : undefined}
       onPick={pickerSlotTarget == null ? pickPart : undefined}
       assignLabel={hotbarLabel(pickerSlotTarget)}
+      onCardPointerDown={onPartCardPointerDown}
     />
 
     <!-- ── E-HOLD RADIAL ─────────────────────────────────────── -->
@@ -678,7 +795,28 @@
     onNext={() => cycleHotbar(1)}
     pageIndex={activeHotbar}
     pageCount={HOTBAR_COUNT}
+    dragTargetSlot={cardDragTargetSlot}
   />
+
+  <!-- ── DRAG GHOST ──────────────────────────────────────────
+       Cursor-following thumbnail rendered while a part card is being
+       dragged from the picker toward the hotbar. Sits above
+       everything else (z-index in CSS) and disables pointer events
+       so the cursor's e.target on pointermove resolves to the slot
+       underneath, not the ghost itself. -->
+  {#if cardDrag?.active}
+    <div
+      class="card-ghost"
+      style={`left:${cardDrag.x}px; top:${cardDrag.y}px;`}
+      aria-hidden="true"
+    >
+      {#if cardDrag.part.iconBase64}
+        <img src={`data:image/png;base64,${cardDrag.part.iconBase64}`} alt="" />
+      {:else}
+        <span class="card-ghost__fallback">{cardDrag.part.name.slice(0, 4)}</span>
+      {/if}
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -1114,6 +1252,46 @@
   }
   .rail__divider {
     display: block; margin: 4px 12px; height: 0; border-top: 1px solid var(--rule-1);
+  }
+
+  /* ── DRAG GHOST ──────────────────────────────────────────────
+     Floating thumbnail that follows the cursor while a card is being
+     dragged from the picker to a hotbar slot. Sits above the modal
+     (z:50), the hotbar (z:51), and the radial menu's shield (z:60) —
+     drag is a one-shot gesture, so as long as the ghost wins all
+     pointer-routing decisions during the drag, the player sees what
+     they're carrying. pointer-events:none is load-bearing — the
+     drop-target hit-test runs elementFromPoint at the cursor, and
+     anything intercepting that test would mask the slot underneath. */
+  .card-ghost {
+    position: fixed;
+    z-index: 70;
+    pointer-events: none;
+    transform: translate(-50%, -50%);
+    width: 80px; height: 80px;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(10, 13, 18, 0.92);
+    border: 1px solid var(--warm);
+    box-shadow:
+      0 1px 0 0 rgba(255, 255, 255, 0.08) inset,
+      0 0 0 1px rgba(0, 0, 0, 0.55),
+      0 8px 24px -4px rgba(0, 0, 0, 0.85),
+      0 0 18px -4px var(--warm);
+    clip-path: polygon(
+      0 0, 100% 0,
+      100% calc(100% - 10px), calc(100% - 10px) 100%,
+      0 100%
+    );
+  }
+  .card-ghost img {
+    width: 68px; height: 68px;
+    object-fit: contain;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.7));
+  }
+  .card-ghost__fallback {
+    font-family: 'IBM Plex Sans Condensed', sans-serif;
+    font-size: 14px; font-weight: 600;
+    color: var(--warm); letter-spacing: 0.04em;
   }
 
   /* ── ANIMATIONS ──────────────────────────────────────────────── */

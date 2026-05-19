@@ -79,6 +79,14 @@ public sealed class KadPartCatalogTopic : Topic {
   //     preserving the player's cursor-space transform (position + the
   //     user-applied attRotation accumulator). No-op when nothing is
   //     held — drives the UI's E-key tap-cycle and radial commit.
+  //
+  //   dropHeldPart []
+  //     Delete the currently-held part and return the editor FSM to
+  //     st_idle. Fired by the UI's "drop into hotbar slot" gesture
+  //     after the slot binding is updated client-side — the held part
+  //     is the source of the binding, so the natural follow-up is to
+  //     remove it from the player's hand. Wraps stock's
+  //     OnPartListBackgroundTap, which silently no-ops outside st_place.
   public override void HandleOp(string op, List<object> args) {
     switch (op) {
       case "pickPart":
@@ -87,10 +95,19 @@ public sealed class KadPartCatalogTopic : Topic {
       case "swapHeldPart":
         HandleSwapHeldPart(args);
         break;
+      case "dropHeldPart":
+        HandleDropHeldPart();
+        break;
       default:
         base.HandleOp(op, args);
         break;
     }
+  }
+
+  private static void HandleDropHeldPart() {
+    EditorLogic editor = EditorLogic.fetch;
+    if (editor == null) return;
+    editor.OnPartListBackgroundTap();
   }
 
   private static void HandlePickPart(List<object> args) {

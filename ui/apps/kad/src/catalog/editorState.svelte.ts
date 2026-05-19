@@ -30,8 +30,15 @@ export interface KadEditorStateOps {
   /** Move the OS cursor to the centre of the KSP viewport. Fired by
    *  the radial swap menu on open so the dial's angle math reflects
    *  the actual pointer position without a leading-edge mismatch.
-   *  Silent no-op outside macOS / Windows. */
+   *  Snapshots the pre-warp position so a later
+   *  `restoreCursorPosition` can return the player to where they
+   *  were. Silent no-op outside macOS / Windows. */
   warpCursorToCenter(): void;
+  /** Warp the OS cursor back to wherever it was when
+   *  `warpCursorToCenter` was last called. Fired by the radial menu
+   *  on close so the player isn't stranded at viewport centre after
+   *  a tap-or-cancel gesture. No-op when no warp has happened. */
+  restoreCursorPosition(): void;
 }
 
 export const KadEditorStateTopic =

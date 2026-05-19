@@ -30,8 +30,14 @@
     /** Optional label shown in the header chrome when the picker is
      *  in assign mode — e.g. "→ SLOT 3". Purely cosmetic. */
     assignLabel?: string;
+    /** Drag-from-picker gesture. When provided, each part card wires a
+     *  pointerdown handler that forwards the part + event to the
+     *  parent. The parent runs the actual drag tracking and drop
+     *  detection (it owns the hotbar element and the ghost overlay);
+     *  the browser just kicks off the gesture from inside the modal. */
+    onCardPointerDown?: (part: KadPartCatalogEntry, e: PointerEvent) => void;
   }
-  let { open, onClose, onSelect, onPick, assignLabel }: Props = $props();
+  let { open, onClose, onSelect, onPick, assignLabel, onCardPointerDown }: Props = $props();
 
   const catalog = useKadPartCatalog();
 
@@ -375,11 +381,25 @@
                           class:pb__card--selected={sel}
                           onclick={() => selectPart(p)}
                           ondblclick={() => confirmPart(p)}
+                          onpointerdown={onCardPointerDown ? (e) => {
+                            if (e.button === 0) onCardPointerDown(p, e);
+                          } : undefined}
                         >
                           <span class="pb__card-title" title={p.title}>{p.title}</span>
                           <span class="pb__card-icon">
                             {#if p.iconBase64}
-                              <img src={`data:image/png;base64,${p.iconBase64}`} alt="" />
+                              <!-- draggable=false disables Chromium's
+                                   HTML5 native drag on <img> — that
+                                   default fires `dragstart` +
+                                   `pointercancel` the moment the user
+                                   mousedowns on the icon, killing the
+                                   custom drag-to-hotbar gesture
+                                   before our pointermove can run. -->
+                              <img
+                                src={`data:image/png;base64,${p.iconBase64}`}
+                                alt=""
+                                draggable="false"
+                              />
                             {:else}
                               <span class="pb__card-glyph {partGlyphClass(p.category)}" aria-hidden="true"></span>
                             {/if}
@@ -514,7 +534,12 @@
     animation: pb-fade 180ms ease both;
   }
   .pb {
-    position: fixed; inset: 46px 14px 38px 14px; z-index: 50;
+    /* Bottom inset clears the hotbar (--hb-h from Hotbar.svelte's
+       :root) with a 14px breathing gap so the picker chrome and the
+       hotbar don't visually collide. The hotbar still paints atop
+       this modal (z:51 > 50), but keeping the modal off the hotbar
+       row means the picker's footer + cards stay fully visible. */
+    position: fixed; inset: 46px 14px calc(var(--hb-h, 64px) + 14px) 14px; z-index: 50;
     pointer-events: auto;
     display: grid;
     grid-template-rows: 32px 1fr 24px;
@@ -817,6 +842,13 @@
   }
   .pb__card-icon img {
     width: 100%; height: 100%; object-fit: contain;
+    /* Belt-and-suspenders to the `draggable="false"` attribute on
+       the <img>: kill Chromium's HTML5 native drag at the CSS level
+       too, so any future <img> added under a card doesn't break the
+       drag-to-hotbar gesture by firing dragstart + pointercancel
+       the moment the user mousedowns on the icon. */
+    -webkit-user-drag: none;
+    user-select: none;
   }
   .pb__card-glyph {
     width: 36px; height: 36px; color: var(--accent);

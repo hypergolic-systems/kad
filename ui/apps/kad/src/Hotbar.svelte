@@ -32,6 +32,11 @@
      *  small "N/M" indicator between the chevrons and the slots. */
     pageIndex: number;
     pageCount: number;
+    /** Slot index the parent's drag-from-picker gesture is currently
+     *  pointed at, or null when no drag is over a slot. Drives the
+     *  drop-hint styling so the player can see which slot would
+     *  receive the part if they released the pointer now. */
+    dragTargetSlot?: number | null;
   }
   let {
     slots,
@@ -41,6 +46,7 @@
     onNext,
     pageIndex,
     pageCount,
+    dragTargetSlot = null,
   }: Props = $props();
 
   // Catalog is one-shot on EDITOR entry; map name → entry once per
@@ -102,10 +108,13 @@
       {#each slots as partName, i (i)}
         {@const entry = partName ? partsByName.get(partName) : undefined}
         {@const filled = partName != null}
+        {@const isDragTarget = i === dragTargetSlot}
         <button
           type="button"
           class="hb__slot"
           class:hb__slot--filled={filled}
+          class:hb__slot--drop={isDragTarget}
+          data-hotbar-slot={i}
           aria-label={entry ? `Hotbar slot ${KEY_LABELS[i]}: ${entry.title}` : `Hotbar slot ${KEY_LABELS[i]} (empty)`}
           title={entry?.title ?? ''}
           onclick={(e) => onSlotClick(i, e)}
@@ -164,6 +173,14 @@
     color: var(--text-1);
     font-family: 'IBM Plex Sans Condensed', sans-serif;
     position: relative;
+    /* Stack above the part-browser modal (z:50) and its backdrop
+       (z:49) so the hotbar stays visible — and crucially, un-blurred
+       — while the picker is open. The backdrop's `backdrop-filter:
+       blur` only affects pixels rendered BEHIND it, so painting the
+       hotbar on top sidesteps the blur entirely. The radial menu's
+       shield/dial (z:60/61) still wins, which is what we want — the
+       radial replaces all input. */
+    z-index: 51;
     /* Pointer events only on the inner strip — the surrounding
        transparent area lets clicks fall through to the game stage. */
     pointer-events: none;
@@ -300,6 +317,28 @@
   }
   .hb__slot.hb__slot--filled:hover {
     border-color: var(--accent);
+  }
+  /* Drop-target highlight while a card is being dragged onto this
+     slot from the part browser. Warm tint mirrors the SELECT button
+     in the picker — same "this is the destination" vocabulary so the
+     player reads the slot as an active target, not a stylistic hover.
+     Wins over hover/filled because of higher specificity (extra class
+     in the selector chain). */
+  .hb__slot.hb__slot--drop,
+  .hb__slot.hb__slot--drop:hover,
+  .hb__slot.hb__slot--filled.hb__slot--drop,
+  .hb__slot.hb__slot--filled.hb__slot--drop:hover {
+    border-color: var(--warm);
+    background: var(--warm-bg-strong);
+    box-shadow:
+      0 1px 0 0 rgba(255, 255, 255, 0.10) inset,
+      0 0 0 1px rgba(0, 0, 0, 0.55),
+      0 4px 22px -2px rgba(0, 0, 0, 0.80),
+      0 0 16px -2px var(--warm);
+  }
+  .hb__slot.hb__slot--drop .hb__key,
+  .hb__slot.hb__slot--filled.hb__slot--drop .hb__key {
+    color: var(--warm);
   }
 
   /* Number key — top-left, condensed caps. Heavy text shadow so it

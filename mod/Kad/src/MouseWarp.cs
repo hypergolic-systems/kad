@@ -59,10 +59,22 @@ internal static class MouseWarp {
   [return: MarshalAs(UnmanagedType.Bool)]
   private static extern bool SetCursorPos_native(int x, int y);
 
+  // Saved pre-warp cursor position so the radial-menu close path can
+  // restore the player to where they were before T-hold opened the
+  // dial. macOS stores CG (global display) coords; Windows stores the
+  // same Unity-space coords WarpToScreenCenter feeds to SetCursorPos,
+  // so save/restore stay symmetric without re-deriving frames.
+  private static bool _hasSavedPosition;
+  private static CGPoint _savedCgPos;
+  private static int _savedWinX;
+  private static int _savedWinY;
+
   /// <summary>
   /// Move the OS cursor to the centre of the KSP window. Used when
   /// the radial swap menu opens so the dial's angle-from-centre math
-  /// matches the player's pointer position without surprises.
+  /// matches the player's pointer position without surprises. The
+  /// pre-warp cursor position is snapshotted so <see
+  /// cref="WarpToSavedPosition"/> can restore it on close.
   /// </summary>
   public static void WarpToScreenCenter() {
     // Window dimensions in *Unity* coordinate space — physical px
@@ -74,6 +86,7 @@ internal static class MouseWarp {
     switch (Application.platform) {
       case RuntimePlatform.OSXPlayer:
       case RuntimePlatform.OSXEditor:
+        SaveMacosCursorPosition();
         WarpMacosToWindowCenter(w, h);
         break;
 
@@ -85,6 +98,10 @@ internal static class MouseWarp {
         // values directly — this works in fullscreen / borderless
         // and is "approximately right" in windowed mode. A proper
         // GetWindowRect-based fix can follow if needed.
+        Vector3 unityNow = Input.mousePosition;
+        _savedWinX = (int)unityNow.x;
+        _savedWinY = (int)unityNow.y;
+        _hasSavedPosition = true;
         try {
           SetCursorPos_native(w / 2, h / 2);
         }
@@ -95,6 +112,61 @@ internal static class MouseWarp {
         // Linux / other — no-op. The radial still functions; the
         // cursor just stays where the player left it.
         break;
+    }
+  }
+
+  /// <summary>
+  /// Warp the OS cursor back to wherever it was when
+  /// <see cref="WarpToScreenCenter"/> was last called. Silent no-op
+  /// if no save has happened yet, or on unsupported platforms.
+  /// Consumes the saved position so back-to-back restores can't
+  /// race the next open.
+  /// </summary>
+  public static void WarpToSavedPosition() {
+    if (!_hasSavedPosition) return;
+    _hasSavedPosition = false;
+
+    switch (Application.platform) {
+      case RuntimePlatform.OSXPlayer:
+      case RuntimePlatform.OSXEditor:
+        try {
+          CGWarpMouseCursorPosition_native(_savedCgPos);
+        }
+        catch (DllNotFoundException) { /* swallow */ }
+        break;
+
+      case RuntimePlatform.WindowsPlayer:
+      case RuntimePlatform.WindowsEditor:
+        try {
+          SetCursorPos_native(_savedWinX, _savedWinY);
+        }
+        catch (DllNotFoundException) { /* swallow */ }
+        break;
+
+      default:
+        break;
+    }
+  }
+
+  // Read the OS cursor's current position in CG (global display)
+  // coordinates and stash it for a later restore. Mirrors the read
+  // in WarpMacosToWindowCenter so save/restore round-trip in the same
+  // coordinate space — no frame conversion at restore time means the
+  // cursor lands exactly where it was, regardless of where on the
+  // desktop KSP sits or what the backing scale is.
+  private static void SaveMacosCursorPosition() {
+    try {
+      IntPtr evt = CGEventCreate_native(IntPtr.Zero);
+      if (evt == IntPtr.Zero) return;
+      try {
+        _savedCgPos = CGEventGetLocation_native(evt);
+        _hasSavedPosition = true;
+      } finally {
+        CFRelease_native(evt);
+      }
+    }
+    catch (DllNotFoundException) {
+      _hasSavedPosition = false;
     }
   }
 

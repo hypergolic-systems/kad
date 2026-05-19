@@ -76,6 +76,11 @@ export interface KadPartCatalogOps {
    *  PartLoader doesn't know the name. Drives the E-key tap-cycle and
    *  the radial menu's release-commit gesture. */
   swapHeldPart(partName: string): void;
+  /** Delete the currently-held part and return the editor FSM to its
+   *  idle state. Fired by the UI's "drop into hotbar slot" gesture
+   *  once the slot binding has been recorded client-side. No-op when
+   *  nothing is held. */
+  dropHeldPart(): void;
 }
 
 export const KadPartCatalogTopic =
