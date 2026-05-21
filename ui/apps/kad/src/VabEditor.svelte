@@ -18,10 +18,13 @@
   import Hotbar from './Hotbar.svelte';
   import RadialMenu from './RadialMenu.svelte';
   import CommandPalette from './CommandPalette.svelte';
+  import PaletteWorkspace from './palette/PaletteWorkspace.svelte';
+  import PartInfoPopover from './palette/PartInfoPopover.svelte';
   import { KadPartCatalogTopic, type KadPartCatalogEntry } from './catalog/topic';
   import { useKadEditorState, KadEditorStateTopic } from './catalog/editorState.svelte';
   import { useKadPartCatalog } from './catalog/use-catalog.svelte';
   import { siblingsOf } from './catalog/siblings';
+  import { recordPick, isStarred, starPart, unstarPart } from './palette/state.svelte';
 
   // DG telemetry client — kept module-scoped so both the hotkey handler
   // and the picker pickup callback share one handle. `getKsp()` must be
@@ -32,6 +35,25 @@
   // editor camera / zoom polish so the scene reads through clean.
   // Flip to true to bring it back.
   let showFeatureTree = $state(false);
+  // Hide the tool rail mockup too — its left-edge positioning fights
+  // with the left dock zone of the new Palette workspace. Flip true
+  // once the rail is repositioned (or migrated into the palette
+  // chrome).
+  let showToolRail = $state(false);
+
+  // Top-level UI mode. Two parallel workspaces share the editor scene:
+  //   • 'hotbar'  — original 5-page × 10-slot strip + P-key picker.
+  //   • 'palette' — Photoshop-style dockable Parts / Favorites / Recent
+  //                  palettes. The hotbar is unmounted and 1-0 keys
+  //                  become inert; F (over a hovered palette card)
+  //                  toggles its star instead.
+  type UiMode = 'hotbar' | 'palette';
+  let uiMode = $state<UiMode>('hotbar');
+  // Palette card currently under the cursor. Captures both the name
+  // (for the F-key star shortcut) and the card's bounding rect (for
+  // the part-info popover's anchoring). Cleared on pointerleave.
+  let hoveredPaletteCard = $state<{ name: string; rect: DOMRect } | null>(null);
+  const hoveredPaletteCardName = $derived(hoveredPaletteCard?.name ?? null);
 
   // Subscriptions used by the T-key sibling-swap flow:
   //   • editorState exposes the currently-held part name (null when
@@ -41,6 +63,14 @@
   //     can't compute the leaf-bucket cycle / radial options.
   const editorState = useKadEditorState();
   const catalog = useKadPartCatalog();
+
+  // Catalog lookup for the hovered card, used by the part-info popover.
+  // Lives after `catalog` so the $derived sees it during initialization.
+  const hoveredPartEntry = $derived<KadPartCatalogEntry | null>(
+    hoveredPaletteCard
+      ? catalog.entries.find((e) => e.name === hoveredPaletteCard!.name) ?? null
+      : null,
+  );
 
   // ── selection / collapse / fold state ─────────────────────────────────
   let selectedId = $state<PartId | null>('srb_l');
@@ -191,13 +221,24 @@
       bindSlot(drag.targetSlot, drag.part.name);
     }
   }
+  // Central pick choke point. Every path that hands a part to the
+  // player — picker, hotbar click, hotbar digit key, command palette,
+  // palette-mode card click — funnels through here so the server-bound
+  // op call lives in one place. Recent-tracking lives elsewhere (a
+  // $effect on heldPart) so it counts placements, not picks.
+  function dispatchPick(partName: string): void {
+    ksp.send(KadPartCatalogTopic, 'pickPart', partName);
+  }
+  function dispatchSwap(partName: string): void {
+    ksp.send(KadPartCatalogTopic, 'swapHeldPart', partName);
+  }
   // Browse-mode pickup. Close the picker before dispatching the op so
   // any tick-after-event work the server kicks off (heldPart update,
   // editor FSM transition) sees the UI already in its post-close state.
   // Server silently no-ops if PartLoader doesn't know the name.
   function pickPart(partName: string): void {
     closePicker();
-    ksp.send(KadPartCatalogTopic, 'pickPart', partName);
+    dispatchPick(partName);
   }
   // Hotkey → slot index. Key '1' → 0, '9' → 8, '0' → 9. Returns null
   // for any non-digit so the caller can fall through to other keys.
@@ -247,7 +288,7 @@
   function onRadialCommit(name: string): void {
     const held = editorState.heldPart;
     if (held && name && name !== held) {
-      ksp.send(KadPartCatalogTopic, 'swapHeldPart', name);
+      dispatchSwap(name);
     }
     closeRadial();
   }
@@ -292,7 +333,7 @@
       if (siblings.length < 2) return;
       const idx = siblings.findIndex((s) => s.name === heldPart);
       const next = siblings[((idx >= 0 ? idx : -1) + 1) % siblings.length];
-      ksp.send(KadPartCatalogTopic, 'swapHeldPart', next.name);
+      dispatchSwap(next.name);
       return;
     }
     if (radialOpen) {
@@ -303,7 +344,7 @@
       const target = radialHighlightedName;
       const held = editorState.heldPart;
       if (target && held && target !== held) {
-        ksp.send(KadPartCatalogTopic, 'swapHeldPart', target);
+        dispatchSwap(target);
       }
       closeRadial();
     }
@@ -338,7 +379,7 @@
       openPickerForSlot(i);
       return;
     }
-    ksp.send(KadPartCatalogTopic, 'pickPart', partName);
+    dispatchPick(partName);
   }
   function onHotbarSlotDoubleClick(i: number, _e: MouseEvent): void {
     openPickerForSlot(i);
@@ -367,6 +408,26 @@
       0,
     ),
   );
+
+  // ── Recent tracking: count placements, not picks ──────────────────────
+  // The server-side topic only emits `heldPart`; it doesn't emit a
+  // distinct "placed X" event. We detect placement by watching the
+  // held-part transition non-null → null: the player either attached
+  // the part to the craft or hit Esc to cancel. Treat both as a
+  // placement intent — false positives from Esc-cancel are rare and
+  // benign (the recent palette catches one extra entry per cancel).
+  // Importantly, when the user re-picks while holding (server drops A
+  // then picks B in the same frame), the topic emits heldPart=B
+  // directly with no null in between, so the A→B transition is NOT
+  // counted as a placement of A.
+  let prevHeldPart: string | null = null;
+  $effect(() => {
+    const cur = editorState.heldPart;
+    if (prevHeldPart != null && cur == null) {
+      recordPick(prevHeldPart);
+    }
+    prevHeldPart = cur;
+  });
 
   // ── live UTC clock for the header ─────────────────────────────────────
   let now = $state(new Date());
@@ -501,15 +562,33 @@
         return;
       }
 
-      // Hotbar pickup (1-9, 0). Empty slots no-op silently — pressing a
-      // digit reaches for "the part bound there"; with nothing bound,
-      // nothing to spawn.
-      const slotIdx = digitKeyToSlot(e.key);
-      if (slotIdx !== null) {
-        e.preventDefault();
-        const partName = currentSlots[slotIdx];
-        if (partName) ksp.send(KadPartCatalogTopic, 'pickPart', partName);
+      // F — Palette-mode star toggle on the currently-hovered card.
+      // Mirrors how 1-0 binds the hovered card in the picker. With no
+      // card under the cursor, silently no-op (same as a digit press
+      // over no hover). Gated to palette mode; in hotbar mode F is
+      // free to mean something else later.
+      if ((e.key === 'f' || e.key === 'F') && uiMode === 'palette') {
+        if (hoveredPaletteCardName != null) {
+          e.preventDefault();
+          const name = hoveredPaletteCardName;
+          if (isStarred(name)) unstarPart(name);
+          else starPart(name);
+        }
         return;
+      }
+
+      // Hotbar pickup (1-9, 0). Gated to hotbar mode — in palette mode
+      // there are no slots so the digits are inert. Empty slots no-op
+      // silently — pressing a digit reaches for "the part bound there";
+      // with nothing bound, nothing to spawn.
+      if (uiMode === 'hotbar') {
+        const slotIdx = digitKeyToSlot(e.key);
+        if (slotIdx !== null) {
+          e.preventDefault();
+          const partName = currentSlots[slotIdx];
+          if (partName) dispatchPick(partName);
+          return;
+        }
       }
     }
     function onGlobalKeyUp(e: KeyboardEvent): void {
@@ -590,7 +669,7 @@
   }
 </script>
 
-<div class="kad">
+<div class="kad" class:kad--palette={uiMode === 'palette'}>
   <!-- ── TOP BAR (carried over) ──────────────────────────────────── -->
   <header class="bar bar--top">
     <div class="brand">
@@ -614,6 +693,22 @@
     </nav>
 
     <div class="metrics">
+      <span class="mode-toggle" role="group" aria-label="UI mode">
+        <button
+          type="button"
+          class="mode-toggle__seg"
+          class:mode-toggle__seg--on={uiMode === 'hotbar'}
+          aria-pressed={uiMode === 'hotbar'}
+          onclick={() => (uiMode = 'hotbar')}
+        >HOTBAR</button>
+        <button
+          type="button"
+          class="mode-toggle__seg"
+          class:mode-toggle__seg--on={uiMode === 'palette'}
+          aria-pressed={uiMode === 'palette'}
+          onclick={() => (uiMode = 'palette')}
+        >PALETTE</button>
+      </span>
       <span class="metric"><em>SCENE</em><strong>EDITOR / VAB</strong></span>
       <span class="metric"><em>SCALE</em><strong>×5.000</strong></span>
       <span class="metric metric--clock"><em>UTC</em><strong>{fmtClock(now)}</strong></span>
@@ -622,6 +717,16 @@
 
   <!-- ── MIDDLE (transparent; floats live here) ─────────────────── -->
   <div class="stage">
+    {#if uiMode === 'palette'}
+      <PaletteWorkspace
+        entries={catalog.entries}
+        onPick={dispatchPick}
+        onHoverChange={(name, rect) => {
+          hoveredPaletteCard = name != null && rect != null ? { name, rect } : null;
+        }}
+      />
+    {/if}
+
     <div class="datum" aria-hidden="true">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="0.8">
         <circle cx="12" cy="12" r="9"/>
@@ -789,6 +894,11 @@
     {/if}
 
     <!-- ── TOOL RAIL ─────────────────────────────────────────── -->
+    <!-- Tool-rail mockup is hidden while the Palette workspace
+         iterates — the rail's left-edge positioning conflicts with
+         the left dock zone. Flip `showToolRail` to bring it back.
+         The `tools` icon set and styles below stay for that revival. -->
+    {#if showToolRail}
     <aside class="rail" aria-label="Tools">
       {#each tools as tool (tool.id)}
         <button
@@ -806,6 +916,7 @@
         {/if}
       {/each}
     </aside>
+    {/if}
 
     <!-- ── PART BROWSER ──────────────────────────────────────── -->
     <PartBrowser
@@ -849,16 +960,34 @@
   </div>
 
   <!-- ── HOTBAR ──────────────────────────────────────────────── -->
-  <Hotbar
-    slots={currentSlots}
-    onSlotClick={onHotbarSlotClick}
-    onSlotDoubleClick={onHotbarSlotDoubleClick}
-    onPrev={() => cycleHotbar(-1)}
-    onNext={() => cycleHotbar(1)}
-    pageIndex={activeHotbar}
-    pageCount={HOTBAR_COUNT}
-    dragTargetSlot={cardDragTargetSlot}
-  />
+  <!-- Hotbar-mode only. In palette mode the bottom grid row collapses
+       to 0 (see .kad--palette below) and the Hotbar is unmounted so
+       its slots can't be reached by stray pointermoves under the
+       palette workspace. -->
+  {#if uiMode === 'hotbar'}
+    <Hotbar
+      slots={currentSlots}
+      onSlotClick={onHotbarSlotClick}
+      onSlotDoubleClick={onHotbarSlotDoubleClick}
+      onPrev={() => cycleHotbar(-1)}
+      onNext={() => cycleHotbar(1)}
+      pageIndex={activeHotbar}
+      pageCount={HOTBAR_COUNT}
+      dragTargetSlot={cardDragTargetSlot}
+    />
+  {/if}
+
+  <!-- ── PART INFO POPOVER ───────────────────────────────────
+       Shows a flyout with the hovered palette card's metadata. In
+       palette mode only — the existing PartBrowser already has its
+       own inspector pane. Hover state is owned here so the popover
+       can render outside the palette workspace and avoid clipping. -->
+  {#if uiMode === 'palette'}
+    <PartInfoPopover
+      info={hoveredPartEntry}
+      anchor={hoveredPaletteCard?.rect ?? null}
+    />
+  {/if}
 
   <!-- ── DRAG GHOST ──────────────────────────────────────────
        Cursor-following thumbnail rendered while a part card is being
@@ -923,9 +1052,47 @@
     -webkit-font-smoothing: antialiased;
     text-rendering: geometricPrecision;
   }
+  /* Palette mode replaces the hotbar with the dockable palette
+     workspace inside the stage; collapse the bottom row to 0 so the
+     stage reclaims its height. The PaletteWorkspace is absolutely
+     positioned within .stage, so it doesn't disturb the grid itself. */
+  .kad--palette {
+    grid-template-rows: 32px 1fr 0;
+  }
   .kad > * { pointer-events: auto; }
   .stage { pointer-events: none; position: relative; }
   .stage > * { pointer-events: auto; }
+
+  /* ── MODE TOGGLE (top bar) ────────────────────────────────────── */
+  .mode-toggle {
+    display: inline-flex;
+    align-items: stretch;
+    height: 18px;
+    border: 1px solid var(--rule-2);
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  .mode-toggle__seg {
+    padding: 0 8px;
+    background: transparent;
+    border: 0;
+    color: var(--text-3);
+    font-family: 'IBM Plex Mono', monospace;
+    font-size: 9px;
+    font-weight: 500;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    cursor: pointer;
+  }
+  .mode-toggle__seg + .mode-toggle__seg {
+    border-left: 1px solid var(--rule-2);
+  }
+  .mode-toggle__seg:hover { color: var(--accent); }
+  .mode-toggle__seg--on,
+  .mode-toggle__seg--on:hover {
+    color: var(--warm);
+    background: var(--warm-bg);
+  }
 
   /* ── BARS ─────────────────────────────────────────────────────── */
   .bar {

@@ -15,7 +15,7 @@
 //   data: [[name, title, category, majorGroup, minorGroup,
 //           manufacturer, sourceMod, cost, mass, diameterM,
 //           resources, description, techRequired, tags,
-//           iconBase64, bulkheadProfiles], ...]
+//           iconBase64, bulkheadProfiles, moduleInfos], ...]
 //
 //     name             : stock internal id ("liquidEngine1"). Used by
 //                        future pickPart ops.
@@ -44,6 +44,14 @@
 //                        when capture failed.
 //     bulkheadProfiles : raw "size0,size1,srf" CSV from the part — kept
 //                        for future filtration UI (compat chips).
+//     moduleInfos      : sub-array of [displayName, info] pairs, one
+//                        per PartModule with non-empty GetInfo().
+//                        Stock pre-computes these into
+//                        AvailablePart.moduleInfos at PartLoader time
+//                        and the UI tooltip surfaces them verbatim;
+//                        we forward the same strings (still carry
+//                        TMPro markup like <color=…> and <b>) so the
+//                        hover popover can mirror stock's depth.
 
 using System.Collections.Generic;
 using System.Text;
@@ -284,6 +292,33 @@ public sealed class KadPartCatalogTopic : Topic {
     Json.WriteString(sb, KadPartIconCapture.GetOrCapture(p));
     sb.Append(',');
     Json.WriteString(sb, p.bulkheadProfiles ?? "");
+    sb.Append(',');
+    WriteModuleInfos(sb, p);
+    sb.Append(']');
+  }
+
+  private static void WriteModuleInfos(StringBuilder sb, AvailablePart p) {
+    // AvailablePart.moduleInfos is pre-populated by PartLoader at game
+    // boot — each entry is the result of calling PartModule.GetInfo()
+    // on a module of the part prefab, formatted for stock's tooltip.
+    // Strings still carry TMPro markup (<color=…>, <b>, etc.); the UI
+    // strips that at render time. Skip entries with empty info to keep
+    // the payload tight.
+    sb.Append('[');
+    bool first = true;
+    if (p.moduleInfos != null) {
+      foreach (AvailablePart.ModuleInfo mi in p.moduleInfos) {
+        if (mi == null) continue;
+        if (string.IsNullOrEmpty(mi.info)) continue;
+        if (!first) sb.Append(',');
+        first = false;
+        sb.Append('[');
+        Json.WriteString(sb, mi.moduleDisplayName ?? mi.moduleName ?? "");
+        sb.Append(',');
+        Json.WriteString(sb, mi.info ?? "");
+        sb.Append(']');
+      }
+    }
     sb.Append(']');
   }
 

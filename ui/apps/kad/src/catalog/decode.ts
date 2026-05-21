@@ -9,6 +9,7 @@
 import type {
   KadPartCatalogEntry,
   KadPartCatalogResource,
+  KadPartModuleInfo,
   KadPartCatalogWire,
 } from './topic';
 
@@ -29,6 +30,7 @@ const enum F {
   Tags = 13,
   IconBase64 = 14,
   BulkheadProfiles = 15,
+  ModuleInfos = 16,
 }
 
 export function decodeKadPartCatalog(
@@ -55,6 +57,7 @@ export function decodeKadPartCatalog(
       tags: str(row[F.Tags]),
       iconBase64: str(row[F.IconBase64]),
       bulkheadProfiles: str(row[F.BulkheadProfiles]),
+      moduleInfos: decodeModuleInfos(row[F.ModuleInfos]),
     });
   }
   return out;
@@ -66,6 +69,16 @@ function decodeResources(raw: unknown): readonly KadPartCatalogResource[] {
   for (const entry of raw) {
     if (!Array.isArray(entry) || entry.length < 2) continue;
     out.push([str(entry[0]), num(entry[1])]);
+  }
+  return out;
+}
+
+function decodeModuleInfos(raw: unknown): readonly KadPartModuleInfo[] {
+  if (!Array.isArray(raw)) return [];
+  const out: KadPartModuleInfo[] = [];
+  for (const entry of raw) {
+    if (!Array.isArray(entry) || entry.length < 2) continue;
+    out.push({ displayName: str(entry[0]), info: str(entry[1]) });
   }
   return out;
 }

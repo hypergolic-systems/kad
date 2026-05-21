@@ -70,9 +70,10 @@ public static class PartClassifier {
 
   private static string MapCategory(AvailablePart ap) {
     switch (ap.category) {
-      case PartCategories.Pods:          return Categories.Command;
+      case PartCategories.Pods:          return ClassifyPod(ap);
       case PartCategories.FuelTank:      return Categories.Tanks;
       case PartCategories.Engine:        return Categories.Engines;
+      case PartCategories.Propulsion:    return Categories.Engines;
       case PartCategories.Structural:    return Categories.Structural;
       case PartCategories.Coupling:      return Categories.Structural;
       case PartCategories.Aero:          return Categories.Aerodynamic;
@@ -81,8 +82,84 @@ public static class PartClassifier {
       case PartCategories.Communication: return Categories.Communications;
       case PartCategories.Science:       return Categories.Science;
       case PartCategories.Ground:        return Categories.GroundAndLights;
-      default:                           return Categories.Other;
+      case PartCategories.Thermal:       return Categories.Structural;
+      case PartCategories.Cargo:         return Categories.Structural;
+      case PartCategories.Payload:       return Categories.Structural;
+      case PartCategories.Robotics:      return Categories.Control;
+      // Stock's `Utility` bucket is a catch-all: ladders, lights,
+      // parachutes, docking ports, RCS tanks, cargo bays, monoprop
+      // tanks, ISRU converters, crew cabins, etc. Dispatch on
+      // PartModule presence so each lands in the right KAD category.
+      case PartCategories.Utility:       return ClassifyUtility(ap);
+      // PartCategories.none (= -1) is the placeholder for parts that
+      // never set a category — fall through to module-based sniffing
+      // so they don't all pile up in "Other".
+      default:                           return ClassifyUtility(ap);
     }
+  }
+
+  // Stock Pods may be either crewed command pods or uncrewed probe
+  // cores. KAD splits them at the major-group level (Command Pod /
+  // Probe Core), so just return Command here. The split happens in
+  // MapMajorGroup via IsCrewed.
+  private static string ClassifyPod(AvailablePart ap) {
+    return Categories.Command;
+  }
+
+  // Decode a stock-Utility (or uncategorised) part into a more useful
+  // KAD bucket by looking at which PartModule it carries. Order
+  // matters: a docking port that happens to carry MonoPropellant
+  // (some stock parts do) reads to the player as "docking port", not
+  // "tank" — so check distinctive structural / aero modules first;
+  // fall through to a resource sniff for tanks last.
+  private static string ClassifyUtility(AvailablePart ap) {
+    if (ap.partPrefab == null) return Categories.Other;
+    Part p = ap.partPrefab;
+
+    if (p.GetComponent<RetractableLadder>() != null)          return Categories.Structural;
+    if (p.GetComponent<ModuleDockingNode>() != null)          return Categories.Structural;
+    if (p.GetComponent<ModuleCargoBay>() != null)             return Categories.Structural;
+    // ModuleAblator covers stock heat shields (Mk1, 1.25m, 2.5m, etc.);
+    // KSP doesn't ship a ModuleHeatShield class — Squad models the
+    // ablating shield on ModuleAblator with thermal properties.
+    if (p.GetComponent<ModuleAblator>() != null)              return Categories.Structural;
+    if (p.GetComponent<ModuleProceduralFairing>() != null)    return Categories.Aerodynamic;
+    if (p.GetComponent<ModuleParachute>() != null)            return Categories.Aerodynamic;
+    if (p.GetComponent<ModuleLight>() != null)                return Categories.GroundAndLights;
+    if (p.GetComponent<ModuleDeployableSolarPanel>() != null) return Categories.Power;
+    if (p.GetComponent<ModuleGenerator>() != null)            return Categories.Power;
+    if (p.GetComponent<ModuleResourceConverter>() != null)    return Categories.Power;
+    if (p.GetComponent<ModuleResourceHarvester>() != null)    return Categories.Power;
+    if (p.GetComponent<ModuleRCS>() != null)                  return Categories.Control;
+    if (p.GetComponent<ModuleReactionWheel>() != null)        return Categories.Control;
+    if (p.GetComponent<ModuleDataTransmitter>() != null)      return Categories.Communications;
+    if (p.GetComponent<ModuleScienceExperiment>() != null)    return Categories.Science;
+    if (p.GetComponent<ModuleScienceContainer>() != null)     return Categories.Science;
+    if (p.GetComponent<ModuleEngines>() != null)              return Categories.Engines;
+    // Crew cabin / passenger seat — has CrewCapacity but no
+    // ModuleCommand. Treat as Command so it lands near the pods.
+    if (p.GetComponent<ModuleCommand>() != null)              return Categories.Command;
+    if (p.CrewCapacity > 0)                                   return Categories.Command;
+
+    if (HasFluidResource(p))                                  return Categories.Tanks;
+
+    return Categories.Other;
+  }
+
+  private static bool HasFluidResource(Part p) {
+    if (p.Resources == null) return false;
+    foreach (PartResource r in p.Resources) {
+      if (r == null || r.maxAmount <= 0.0) continue;
+      switch (r.resourceName) {
+        case "LiquidFuel":
+        case "Oxidizer":
+        case "MonoPropellant":
+        case "XenonGas":
+        case "Ore":
+          return true;
+      }
+    }
+    return false;
   }
 
   // ── major group (category-specific) ─────────────────────────────────

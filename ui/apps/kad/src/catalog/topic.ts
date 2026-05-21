@@ -17,6 +17,17 @@ import { topic } from '@dragonglass/telemetry/core';
 /** A single resource carried by a part — name + max capacity in units. */
 export type KadPartCatalogResource = readonly [name: string, maxAmount: number];
 
+/** One PartModule's tooltip blurb. Stock pre-renders these per part at
+ *  PartLoader time via PartModule.GetInfo(); we forward the same
+ *  strings so the hover popover can mirror stock's tooltip depth
+ *  (engine ISP/thrust, reaction-wheel torque, science experiment
+ *  metadata, etc.). `info` may still carry TMPro markup like
+ *  `<color=...>` and `<b>` — the UI strips those at render time. */
+export interface KadPartModuleInfo {
+  readonly displayName: string;
+  readonly info: string;
+}
+
 export interface KadPartCatalogEntry {
   /** Stock internal id ("liquidEngine1"). Stable across game versions
    *  and used as the key for future pickPart ops. */
@@ -58,6 +69,9 @@ export interface KadPartCatalogEntry {
   /** Raw "size0,size1,srf" CSV from the part. Retained for future
    *  compat-filter UI; the size label is already in `minorGroup`. */
   readonly bulkheadProfiles: string;
+  /** Per-module tooltip blurbs, in part-prefab order. Mirrors stock's
+   *  `AvailablePart.moduleInfos`. */
+  readonly moduleInfos: readonly KadPartModuleInfo[];
 }
 
 export type KadPartCatalogWire = readonly unknown[];
